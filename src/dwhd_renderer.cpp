@@ -620,6 +620,26 @@ bool InitD3D11(HWND hwnd) {
     // 3D Native 1080p Render Target (size matches 2D rect for 1:1 HUD alignment)
     DWHD_Get2DRect(g_rt3DX, g_rt3DY, g_rt3DW, g_rt3DH);
     g_actualMSAA = g_cfg.msaaSamples;
+
+    // Intel 32-bit D3D11 driver (igd10um32xe.DLL) can hang or return DXGI_ERROR_DRIVER_INTERNAL_ERROR
+    // (0x887A0020) when doing rapid 4x MSAA ResolveSubresource in the Workshop. Auto-clamp to 1x on Intel!
+    if (g_actualMSAA > 1) {
+        IDXGIDevice* qDev = nullptr;
+        if (SUCCEEDED(g_dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&qDev))) {
+            IDXGIAdapter* adp = nullptr;
+            if (SUCCEEDED(qDev->GetAdapter(&adp))) {
+                DXGI_ADAPTER_DESC adesc = {};
+                if (SUCCEEDED(adp->GetDesc(&adesc)) && adesc.VendorId == 0x8086) {
+                    DWHD_Log("Intel GPU detected (0x%04X '%ls') -> clamping MSAA %dx -> 1x to prevent driver hang",
+                             adesc.DeviceId, adesc.Description, g_actualMSAA);
+                    g_actualMSAA = 1;
+                }
+                adp->Release();
+            }
+            qDev->Release();
+        }
+    }
+
     while (g_actualMSAA > 1) {
         UINT q = 0;
         if (SUCCEEDED(g_dev->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, g_actualMSAA, &q)) && q > 0) {

@@ -1661,6 +1661,12 @@ void PresentPrimaryIfDirty(bool force) {
     // Keep Co-op LAN discovery & lobby status alive on 2D menus / Workshop
     MP_PollNetworkOnly();
 
+    // In Workshop/menus, NEVER exceed 60 presents/sec AND never block the game's UI animation loop
+    bool inGameplayEarly = IsIn3DGameplay();
+    if (!inGameplayEarly && !g_screenshotPending && (now - g_lastPrimaryPresentTick) < 16) {
+        return;
+    }
+
     g_primaryPresentCount++;
     if ((g_primaryPresentCount % 4) == 0) {
         CheckExternalCaptureTrigger();
@@ -1754,8 +1760,9 @@ void PresentPrimaryIfDirty(bool force) {
     }
 
     bool inGameplay = IsIn3DGameplay();
-    bool pace3D = inGameplay || g_lastFlipHad3D;
-    HRESULT hrPres = g_swap->Present((pace3D && g_cfg.vsync) ? 1 : 0, 0);
+    // Only VSync-block during 3D gameplay (60 FPS locked). In Workshop/menus, use non-blocking
+    // Present(0, 0) capped at 60Hz above so unfolding UI animations stay snappy and never stall!
+    HRESULT hrPres = g_swap->Present((inGameplay && g_cfg.vsync) ? 1 : 0, 0);
     if (FAILED(hrPres)) {
         g_presentFailCount++;
         DWORD nowLog = GetTickCount();
@@ -1776,7 +1783,7 @@ void PresentPrimaryIfDirty(bool force) {
                 g_presentFailCount = 0;
             }
         }
-    } else if (pace3D) {
+    } else if (inGameplay) {
         PaceFrame60FPS();
     }
     g_lastPrimaryPresentTick = GetTickCount();

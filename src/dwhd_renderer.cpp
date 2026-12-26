@@ -517,7 +517,7 @@ static void SafeResolve3D() {
     g_ctx->ResolveSubresource(g_tex3DResolve, 0, g_tex3DMSAA, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
 }
 
-static void ShutdownD3D11Internal(bool forRecovery, bool skipFlush);
+static void ShutdownD3D11Internal(bool forRecovery, bool skipFlush = false);
 
 bool InitD3D11(HWND hwnd) {
     if (g_dev && g_hwnd == hwnd) return true;
@@ -831,7 +831,7 @@ void InvalidateTextureCache() {
     g_texCache.clear();
 }
 
-static void ShutdownD3D11Internal(bool forRecovery, bool skipFlush = false) {
+static void ShutdownD3D11Internal(bool forRecovery, bool skipFlush) {
     if (!forRecovery) {
         Watchdog_Stop();
     }

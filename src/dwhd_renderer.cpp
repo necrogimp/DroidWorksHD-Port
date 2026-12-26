@@ -1443,6 +1443,20 @@ void On3DFlushFaces(const RDProcEntry* faces, uint32_t count, uint32_t renderOpt
         float invW = 1.0f / (float)texW;
         float invH = 1.0f / (float)texH;
 
+        // Detect sky polygons (HorizonFaceToPlane sets textureMode=0; CeilingFaceToPlane in pulley.jkl
+        // forces lightingMode=0 and writes unclipped sky-dome Z values that can be <= 0 or huge, which
+        // otherwise clamp to zNear=0.005, occluding the whole room ahead with 1 solid yellow texel!).
+        bool isSkyOrAffine = (geo == 4 && f.textureMode == 0);
+        if (!isSkyOrAffine && geo == 4) {
+            for (uint32_t vi = 0; vi < nv; ++vi) {
+                float rz = f.vertices[vi][2];
+                if (!isfinite(rz) || rz <= 0.001f || (f.lightingMode == 0 && rz >= 50.0f)) {
+                    isSkyOrAffine = true;
+                    break;
+                }
+            }
+        }
+
         for (uint32_t vi = 0; vi < nv; ++vi) {
             float sx = f.vertices[vi][0];
             float sy = f.vertices[vi][1];
@@ -1450,14 +1464,20 @@ void On3DFlushFaces(const RDProcEntry* faces, uint32_t count, uint32_t renderOpt
             if (!isfinite(sx) || !isfinite(sy) || !isfinite(vz)) {
                 sx = 0.0f; sy = 0.0f; vz = zNear;
             }
-            if (vz < zNear) vz = zNear;
-            if (vz > zFar) vz = zFar;
 
             float ndcX = (sx / (GAME_W * 0.5f)) - 1.0f;
             float ndcY = 1.0f - (sy / (GAME_H * 0.5f));
-            float ndcZ = (zFar * (vz - zNear)) / (vz * (zFar - zNear));
-            if (ndcZ < 0.0f) ndcZ = 0.0f;
-            if (ndcZ > 0.99999f) ndcZ = 0.99999f;
+            float ndcZ;
+            if (isSkyOrAffine) {
+                vz = zFar;
+                ndcZ = 0.99999f;
+            } else {
+                if (vz < zNear) vz = zNear;
+                if (vz > zFar) vz = zFar;
+                ndcZ = (zFar * (vz - zNear)) / (vz * (zFar - zNear));
+                if (ndcZ < 0.0f) ndcZ = 0.0f;
+                if (ndcZ > 0.99999f) ndcZ = 0.99999f;
+            }
 
             float li = flatI;
             if (lmode == 3 && f.vertexIntensities) {

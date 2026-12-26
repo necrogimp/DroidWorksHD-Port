@@ -760,22 +760,33 @@ bool InitD3D11(HWND hwnd) {
     bsd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     g_dev->CreateBlendState(&bsd, &g_bsAlpha);
 
-    // Initialize default grayscale palette & buffers
-    for (int i = 0; i < 256; ++i) {
-        g_paletteBGRA[i] = 0xFF000000u | ((uint32_t)i << 16) | ((uint32_t)i << 8) | (uint32_t)i;
+    // Initialize default grayscale palette & buffers ONLY on first init.
+    // On D3D11 device recovery, preserve the game's live 2D Workshop UI & palette so the screen never turns black!
+    static bool g_initialBuffersReady = false;
+    bool isRecovery = g_initialBuffersReady;
+    if (!g_initialBuffersReady) {
+        for (int i = 0; i < 256; ++i) {
+            g_paletteBGRA[i] = 0xFF000000u | ((uint32_t)i << 16) | ((uint32_t)i << 8) | (uint32_t)i;
+        }
+        memset(g_frontBuf2D, 0, sizeof(g_frontBuf2D));
+        memset(g_backBuf2D, 0, sizeof(g_backBuf2D));
+        memset(g_pre3DBuf2D, 0, sizeof(g_pre3DBuf2D));
+        memset(g_overlayMask, 255, sizeof(g_overlayMask));
+        g_initialBuffersReady = true;
+    } else {
+        g_paletteDirty = true;
+        g_primaryDirty = true;
     }
-    memset(g_frontBuf2D, 0, sizeof(g_frontBuf2D));
-    memset(g_backBuf2D, 0, sizeof(g_backBuf2D));
-    memset(g_pre3DBuf2D, 0, sizeof(g_pre3DBuf2D));
-    memset(g_overlayMask, 255, sizeof(g_overlayMask));
 
-    DWHD_Log("D3D11 initialized successfully: swap=%dx%d, 3DRT=%dx%d (MSAA=%dx), FL=0x%X",
-             g_cfg.width, g_cfg.height, g_rt3DW, g_rt3DH, g_actualMSAA, (unsigned)flOut);
+    DWHD_Log("D3D11 initialized successfully: swap=%dx%d, 3DRT=%dx%d (MSAA=%dx), FL=0x%X (recovery=%d)",
+             g_cfg.width, g_cfg.height, g_rt3DW, g_rt3DH, g_actualMSAA, (unsigned)flOut, (int)isRecovery);
 
-    // Initialize lightweight D3D11 HUD overlay, Co-op Multiplayer & Freeze Watchdog
+    // Initialize lightweight D3D11 HUD overlay, and start Co-op + Watchdog once
     HudInit(g_dev);
-    MP_Init();
-    Watchdog_Start();
+    if (!isRecovery) {
+        MP_Init();
+        Watchdog_Start();
+    }
     return true;
 }
 
@@ -1743,7 +1754,8 @@ void PresentPrimaryIfDirty(bool force) {
     }
 
     bool inGameplay = IsIn3DGameplay();
-    HRESULT hrPres = g_swap->Present((inGameplay && g_cfg.vsync) ? 1 : 0, 0);
+    bool pace3D = inGameplay || g_lastFlipHad3D;
+    HRESULT hrPres = g_swap->Present((pace3D && g_cfg.vsync) ? 1 : 0, 0);
     if (FAILED(hrPres)) {
         g_presentFailCount++;
         DWORD nowLog = GetTickCount();
@@ -1764,7 +1776,7 @@ void PresentPrimaryIfDirty(bool force) {
                 g_presentFailCount = 0;
             }
         }
-    } else if (inGameplay) {
+    } else if (pace3D) {
         PaceFrame60FPS();
     }
     g_lastPrimaryPresentTick = GetTickCount();

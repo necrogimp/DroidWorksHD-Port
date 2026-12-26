@@ -506,9 +506,22 @@ static bool CompileShader(const char* entry, const char* target, ID3DBlob** outB
     return true;
 }
 
+static void SafeResolve3D() {
+    if (!g_ctx || g_actualMSAA <= 1 || !g_tex3DResolve || !g_tex3DMSAA) return;
+    // D3D11 rule: unbind BOTH RTV and SRV slots before ResolveSubresource to prevent
+    // DXGI_ERROR_DRIVER_INTERNAL_ERROR (0x887A0020) on strict GPU drivers!
+    ID3D11RenderTargetView* nullRTV = nullptr;
+    g_ctx->OMSetRenderTargets(1, &nullRTV, nullptr);
+    ID3D11ShaderResourceView* nullSrvs[3] = { nullptr, nullptr, nullptr };
+    g_ctx->PSSetShaderResources(0, 3, nullSrvs);
+    g_ctx->ResolveSubresource(g_tex3DResolve, 0, g_tex3DMSAA, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+}
+
+static void ShutdownD3D11Internal(bool forRecovery);
+
 bool InitD3D11(HWND hwnd) {
     if (g_dev && g_hwnd == hwnd) return true;
-    ShutdownD3D11();
+    ShutdownD3D11Internal(true);
 
     g_hwnd = hwnd;
     SubclassGameWindow(hwnd);
@@ -798,10 +811,19 @@ void InvalidateTextureCache() {
     g_texCache.clear();
 }
 
-void ShutdownD3D11() {
-    Watchdog_Stop();
+static void ShutdownD3D11Internal(bool forRecovery) {
+    if (!forRecovery) {
+        Watchdog_Stop();
+    }
     HudShutdown();
+    if (g_ctx) {
+        g_ctx->ClearState();
+        g_ctx->Flush();
+    }
     InvalidateTextureCache();
+    g_in3DPass = false;
+    g_has3DThisFrame = false;
+    g_pendingTexCacheClear = false;
     SafeRelease(g_bsAlpha); g_bsAlpha = nullptr;
     SafeRelease(g_bsOpaque); g_bsOpaque = nullptr;
     SafeRelease(g_dssClear); g_dssClear = nullptr;
@@ -842,6 +864,10 @@ void ShutdownD3D11() {
     SafeRelease(g_swap); g_swap = nullptr;
     SafeRelease(g_ctx); g_ctx = nullptr;
     SafeRelease(g_dev); g_dev = nullptr;
+}
+
+void ShutdownD3D11() {
+    ShutdownD3D11Internal(false);
 }
 
 bool IsD3D11Ready() { return g_dev != nullptr && g_swap != nullptr; }
@@ -954,24 +980,6 @@ void NotifyPrimaryBltRect(int x, int y, int w, int h, bool fromBackBuffer, bool 
             // Ensure deferred translucent faces are flushed if game blitted before rdFinishFrame
             On3DFinishFrame();
         }
-        if (g_actualMSAA > 1 && g_tex3DResolve) {
-            g_ctx->ResolveSubresource(g_tex3DResolve, 0, g_tex3DMSAA, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
-        }
-        // Reconcile post-3D 2D overlay mask cleanly inside every active 3D viewport
-        for (const RECT& vr : g_3dViewports) {
-            for (int ry = vr.top; ry <= vr.bottom; ++ry) {
-                const uint8_t* brow = g_frontBuf2D + ry * GAME_W;
-                const uint8_t* prow = g_pre3DBuf2D + ry * GAME_W;
-                uint8_t* mrow = g_overlayMask + ry * GAME_W;
-                for (int rx = vr.left; rx <= vr.right; ++rx) {
-                    if (IsIn3DGameplay()) {
-                        mrow[rx] = (brow[rx] != SENTINEL_BYTE) ? 255 : 0;
-                    } else {
-                        mrow[rx] = (brow[rx] != prow[rx]) ? 255 : 0;
-                    }
-                }
-            }
-        }
         g_lastFlipHad3D = true;
         g_has3DThisFrame = false;
         g_in3DPass = false;
@@ -979,13 +987,16 @@ void NotifyPrimaryBltRect(int x, int y, int w, int h, bool fromBackBuffer, bool 
         // In 3D Gameplay (Training Room / Missions), DroidWorks presents every frame via Primary->Blt(BackBuffer)
         // instead of Flip(). We MUST present and pace to 60 FPS so the game never spins at 600 FPS flooding the GPU!
         if (IsIn3DGameplay()) {
+            SafeResolve3D();
             PresentPrimaryIfDirty(true);
             return;
         }
 
-        // In Workshop/Briefing, present immediately (throttled to 60Hz) so tight part-drag loops never starve WM_TIMER!
+        // In Workshop/Briefing, only resolve & present at 60Hz so rapid part-hover thumbnails
+        // never overload the GPU driver or trigger DXGI_ERROR_DRIVER_INTERNAL_ERROR!
         DWORD now = GetTickCount();
-        if ((now - g_lastPrimaryPresentTick) >= 15) {
+        if ((now - g_lastPrimaryPresentTick) >= 16) {
+            SafeResolve3D();
             PresentPrimaryIfDirty(true);
         }
         return;
@@ -1569,10 +1580,8 @@ void On3DFinishFrame() {
     }
 
     if (g_cur3DTargetType == 1) {
-        // Single-buffered Primary mode: resolve 1080p MSAA RT immediately & mark dirty
-        if (g_actualMSAA > 1 && g_tex3DResolve) {
-            g_ctx->ResolveSubresource(g_tex3DResolve, 0, g_tex3DMSAA, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
-        }
+        // Single-buffered Primary mode: resolve 1080p MSAA RT cleanly & mark dirty
+        SafeResolve3D();
         g_lastFlipHad3D = true;
         g_primaryDirty = true;
     }
@@ -1777,7 +1786,7 @@ void PresentPrimaryIfDirty(bool force) {
             g_deviceRecoverAttempts++;
             HWND savedHwnd = g_hwnd;
             DWHD_Log("Attempting D3D11 device recovery #%d...", g_deviceRecoverAttempts);
-            ShutdownD3D11();
+            ShutdownD3D11Internal(true);
             if (InitD3D11(savedHwnd)) {
                 DWHD_Log("D3D11 device recovery #%d SUCCEEDED!", g_deviceRecoverAttempts);
                 g_presentFailCount = 0;
@@ -1839,10 +1848,9 @@ void PresentFrame() {
         g_ctx->PSSetShaderResources(0, 2, srvsPre);
         g_ctx->Draw(4, 0);
 
-        // 2) Resolve MSAA 1080p 3D RT and alpha-blend on top
-        if (g_actualMSAA > 1 && g_tex3DResolve) {
-            g_ctx->ResolveSubresource(g_tex3DResolve, 0, g_tex3DMSAA, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
-        }
+        // 2) Resolve MSAA 1080p 3D RT cleanly (with RTV/SRV unbound!) and alpha-blend on top
+        SafeResolve3D();
+        g_ctx->OMSetRenderTargets(1, &g_backRTV, nullptr);
         g_ctx->OMSetBlendState(g_bsAlpha, nullptr, 0xFFFFFFFF);
         g_ctx->PSSetShader(g_psBlit3D, nullptr, 0);
         g_ctx->PSSetShaderResources(0, 1, &g_srv3D);

@@ -204,6 +204,7 @@ static void __cdecl Hook_sithTime_Tick() {
 static int __cdecl Hook_sithMain_Tick() {
     Watchdog_Beat("sithMain_Tick");
     Watchdog_CountTick();
+    Notify3DGameplayTick();
     int res = 0;
     if (g_trampolineMainTick) {
         res = ((int(__cdecl*)())g_trampolineMainTick)();
@@ -215,6 +216,7 @@ static int __cdecl Hook_sithMain_Tick() {
 static void __cdecl Hook_sithPlayer_Close() {
     DWHD_Log("sithPlayer_Close called (unloading mission)");
     Watchdog_Beat("sithPlayer_Close");
+    Notify3DGameplayUnload();
     MP_OnLevelUnload();
     if (g_trampolinePlayerClose) {
         ((void(__cdecl*)())g_trampolinePlayerClose)();

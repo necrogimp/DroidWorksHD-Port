@@ -2,6 +2,7 @@
 #include "dwhd_addrs.h"
 #include <string.h>
 #include <stdlib.h>
+#include <share.h>
 
 DWHDConfig g_cfg;
 char g_gameDir[MAX_PATH] = {0};
@@ -30,7 +31,7 @@ void DWHD_Log(const char* fmt, ...) {
     if (!g_logFile && g_gameDir[0]) {
         char path[MAX_PATH];
         _snprintf_s(path, sizeof(path), _TRUNCATE, "%s\\DroidWorksHD.log", g_gameDir);
-        fopen_s(&g_logFile, path, "a");
+        g_logFile = _fsopen(path, "a", _SH_DENYNO);
         if (g_logFile) {
             fprintf(g_logFile, "\n================ DroidWorks HD Session Start ================\n");
         }

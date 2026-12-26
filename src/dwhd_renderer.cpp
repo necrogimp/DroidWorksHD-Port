@@ -42,7 +42,13 @@ static bool g_primaryDirty = false;
 static DWORD g_lastFlipTick = 0;
 static DWORD g_lastPrimaryPresentTick = 0;
 static DWORD g_in3DPassStartTick = 0;
+static DWORD g_last3DGameplayTick = 0;
 static DWORD g_timerTicks = 0;
+static uint64_t g_primaryPresentCount = 0;
+static uint32_t g_presentFailCount = 0;
+static DWORD g_lastPresentFailLogTick = 0;
+static int g_deviceRecoverAttempts = 0;
+static int g_gameplay3DLogCount = 0;
 
 static ID3D11Texture2D* g_tex2DPre = nullptr;
 static ID3D11ShaderResourceView* g_srv2DPre = nullptr;
@@ -857,6 +863,24 @@ uint8_t* GetBackBuffer2D() { return g_backBuf2D; }
 int GetBackBufferPitch() { return GAME_W; }
 void MarkPrimaryDirty() { g_primaryDirty = true; }
 
+void Notify3DGameplayTick() {
+    g_last3DGameplayTick = GetTickCount();
+}
+
+void Notify3DGameplayUnload() {
+    g_last3DGameplayTick = 0;
+    g_gameplay3DLogCount = 0;
+    g_3dViewports.clear();
+    g_lastFlipHad3D = false;
+    g_has3DThisFrame = false;
+    g_in3DPass = false;
+    g_pendingTexCacheClear = true;
+}
+
+static bool IsIn3DGameplay() {
+    return (g_last3DGameplayTick != 0) && ((GetTickCount() - g_last3DGameplayTick) < 500);
+}
+
 static bool RectContainsPt(const RECT& r, int x, int y) {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
@@ -933,7 +957,14 @@ void NotifyPrimaryBltRect(int x, int y, int w, int h, bool fromBackBuffer, bool 
         g_has3DThisFrame = false;
         g_in3DPass = false;
 
-        // Present immediately (throttled to 60Hz) so tight part-drag loops never starve WM_TIMER!
+        // In 3D Gameplay (Training Room / Missions), DroidWorks presents every frame via Primary->Blt(BackBuffer)
+        // instead of Flip(). We MUST present and pace to 60 FPS so the game never spins at 600 FPS flooding the GPU!
+        if (IsIn3DGameplay()) {
+            PresentPrimaryIfDirty(true);
+            return;
+        }
+
+        // In Workshop/Briefing, present immediately (throttled to 60Hz) so tight part-drag loops never starve WM_TIMER!
         DWORD now = GetTickCount();
         if ((now - g_lastPrimaryPresentTick) >= 15) {
             PresentPrimaryIfDirty(true);
@@ -1148,12 +1179,19 @@ void On3DAdvanceFrame(int x0, int y0, int x1, int y1, int targetType) {
     int cy1 = std::max(0, std::min(GAME_H - 1, y1));
     bool isFullScreen = (cx0 == 0 && cy0 == 0 && cx1 >= GAME_W - 1 && cy1 >= GAME_H - 1);
 
+    bool inGameplay = IsIn3DGameplay();
+    if (inGameplay && g_gameplay3DLogCount < 4) {
+        g_gameplay3DLogCount++;
+        DWHD_Log("3D Gameplay AdvanceFrame #%d: vp=(%d,%d)-(%d,%d) targetType=%d isFS=%d",
+                 g_gameplay3DLogCount, cx0, cy0, cx1, cy1, targetType, (int)isFullScreen);
+    }
+
     const uint8_t* src2D = (targetType == 1) ? g_frontBuf2D : g_backBuf2D;
     if (!g_has3DThisFrame) {
         g_transVerts.clear();
         g_transDraws.clear();
         g_3DFacesThisFrame = 0;
-        if (isFullScreen || !g_lastFlipHad3D) {
+        if (isFullScreen || inGameplay || !g_lastFlipHad3D) {
             g_3dViewports.clear();
             memcpy(g_pre3DBuf2D, src2D, sizeof(g_pre3DBuf2D));
             const float clearCol[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -1195,14 +1233,14 @@ void On3DAdvanceFrame(int x0, int y0, int x1, int y1, int targetType) {
     g_ctx->RSSetViewports(1, &vp);
 
     D3D11_RECT sc = {};
-    sc.left   = (LONG)((double)g_vpX0 * g_rt3DW / GAME_W);
-    sc.top    = (LONG)((double)g_vpY0 * g_rt3DH / GAME_H);
-    sc.right  = (LONG)((double)(g_vpX1 + 1) * g_rt3DW / GAME_W + 0.5);
-    sc.bottom = (LONG)((double)(g_vpY1 + 1) * g_rt3DH / GAME_H + 0.5);
+    sc.left   = std::max<LONG>(0, std::min<LONG>(g_rt3DW - 1, (LONG)((double)g_vpX0 * g_rt3DW / GAME_W)));
+    sc.top    = std::max<LONG>(0, std::min<LONG>(g_rt3DH - 1, (LONG)((double)g_vpY0 * g_rt3DH / GAME_H)));
+    sc.right  = std::max<LONG>(sc.left + 1, std::min<LONG>(g_rt3DW, (LONG)((double)(g_vpX1 + 1) * g_rt3DW / GAME_W + 0.5)));
+    sc.bottom = std::max<LONG>(sc.top + 1, std::min<LONG>(g_rt3DH, (LONG)((double)(g_vpY1 + 1) * g_rt3DH / GAME_H + 0.5)));
     g_ctx->RSSetScissorRects(1, &sc);
 
     // Scissored clear of ONLY this viewport rect in g_rtv3D (transparent) & g_dsv3D (z=1.0)!
-    if (!isFullScreen && g_vsClear3D && g_psClear3D && g_dssClear) {
+    if (!isFullScreen && !inGameplay && g_vsClear3D && g_psClear3D && g_dssClear) {
         g_ctx->RSSetState(g_rsScissor);
         g_ctx->OMSetDepthStencilState(g_dssClear, 0);
         g_ctx->OMSetBlendState(g_bsOpaque, nullptr, 0xFFFFFFFF);
@@ -1358,6 +1396,9 @@ void On3DFlushFaces(const RDProcEntry* faces, uint32_t count, uint32_t renderOpt
             float sx = f.vertices[vi][0];
             float sy = f.vertices[vi][1];
             float vz = f.vertices[vi][2];
+            if (!isfinite(sx) || !isfinite(sy) || !isfinite(vz)) {
+                sx = 0.0f; sy = 0.0f; vz = zNear;
+            }
             if (vz < zNear) vz = zNear;
             if (vz > zFar) vz = zFar;
 
@@ -1587,7 +1628,8 @@ void PresentPrimaryIfDirty(bool force) {
     // Keep Co-op LAN discovery & lobby status alive on 2D menus / Workshop
     MP_PollNetworkOnly();
 
-    if ((g_timerTicks % 4) == 0) {
+    g_primaryPresentCount++;
+    if ((g_primaryPresentCount % 4) == 0) {
         CheckExternalCaptureTrigger();
     }
     MPHudSnapshot mpSnap;
@@ -1673,9 +1715,30 @@ void PresentPrimaryIfDirty(bool force) {
         g_screenshotPending = false;
     }
 
-    HRESULT hrPres = g_swap->Present(0, 0);
+    bool inGameplay = IsIn3DGameplay();
+    HRESULT hrPres = g_swap->Present((inGameplay && g_cfg.vsync) ? 1 : 0, 0);
     if (FAILED(hrPres)) {
-        DWHD_Log("WARNING: PresentPrimary SwapChain->Present failed (hr=0x%08lX)", (unsigned long)hrPres);
+        g_presentFailCount++;
+        DWORD nowLog = GetTickCount();
+        if (g_presentFailCount <= 3 || (nowLog - g_lastPresentFailLogTick) >= 5000) {
+            g_lastPresentFailLogTick = nowLog;
+            HRESULT reason = g_dev ? g_dev->GetDeviceRemovedReason() : S_OK;
+            DWHD_Log("WARNING: PresentPrimary SwapChain->Present failed #%u (hr=0x%08lX, removedReason=0x%08lX, inGameplay=%d, texCache=%u)",
+                     g_presentFailCount, (unsigned long)hrPres, (unsigned long)reason, (int)inGameplay, (unsigned)g_texCache.size());
+        }
+        if ((hrPres == DXGI_ERROR_DEVICE_REMOVED || hrPres == DXGI_ERROR_DEVICE_RESET) &&
+            g_deviceRecoverAttempts < 3 && g_hwnd) {
+            g_deviceRecoverAttempts++;
+            HWND savedHwnd = g_hwnd;
+            DWHD_Log("Attempting D3D11 device recovery #%d...", g_deviceRecoverAttempts);
+            ShutdownD3D11();
+            if (InitD3D11(savedHwnd)) {
+                DWHD_Log("D3D11 device recovery #%d SUCCEEDED!", g_deviceRecoverAttempts);
+                g_presentFailCount = 0;
+            }
+        }
+    } else if (inGameplay) {
+        PaceFrame60FPS();
     }
     g_lastPrimaryPresentTick = GetTickCount();
     Watchdog_CountPrimaryBlt();

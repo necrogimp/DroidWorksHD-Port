@@ -36,6 +36,8 @@ void On3DFlushFaces(const RDProcEntry* faces, uint32_t count, uint32_t renderOpt
 void On3DFinishFrame();
 bool IsCurrent3DPassHD();
 void InvalidateTextureCache();
+void Notify3DGameplayTick();
+void Notify3DGameplayUnload();
 
 // Present (Flip) with 60fps pacing
 void PresentFrame();

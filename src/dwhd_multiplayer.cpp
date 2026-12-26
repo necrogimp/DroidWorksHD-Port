@@ -434,8 +434,11 @@ static void FreeRemoteCustomModelSafe() {
 static bool ApplyRemoteCustomDroidModelSafe() {
 #ifndef DWHD_MP_HEADLESS_TEST
     if (!g_remoteThing || !g_remoteDroidReady || g_remoteDroidSize == 0) return false;
-    if (g_remoteDroidAppliedHash == g_remoteDroidHash && g_remoteStatsValid) return true;
+    if (g_remoteDroidAppliedHash == g_remoteDroidHash) return g_remoteStatsValid;
     if (!g_addr.fnLoadDroidFromFile || !g_addr.fnDroidStatsBuild || !g_addr.fnRdThingSetModel3) return false;
+
+    // Mark attempted immediately so a bad blueprint NEVER spams or crashes repeatedly every tick
+    g_remoteDroidAppliedHash = g_remoteDroidHash;
 
     char tmpPath[MAX_PATH];
     _snprintf_s(tmpPath, sizeof(tmpPath), _TRUNCATE, "%s\\_dwmp_remote.drd", g_gameDir);
@@ -444,17 +447,22 @@ static bool ApplyRemoteCustomDroidModelSafe() {
     fwrite(g_remoteDroidData, 1, g_remoteDroidSize, f);
     fclose(f);
 
+    // IMPORTANT: Build the new custom droid into TEMPORARY locals FIRST!
+    // NEVER call fnRdThingFreeEntry on g_remoteThing until the new model is 100% built & validated.
+    // That guarantees g_remoteThing can NEVER be left with a NULL/dangling model (crash @ 0x00482FB3).
+    DWList newNodes = { nullptr };
+    static uint8_t newStatsBuf[0x4AC];
+    bool newStatsBuilt = false;
+    int step = 0;
+
     __try {
         if (ThingType(g_remoteThing) == 0 || (ThingFlags(g_remoteThing) & 2)) {
             DeleteFileA(tmpPath);
             return false;
         }
 
-        // Note: detach old model BEFORE freeing previous custom stats/nodes!
-        ((void(__cdecl*)(void*))g_addr.fnRdThingFreeEntry)(g_remoteThing + 0xC4);
-        FreeRemoteCustomModelSafe();
-
-        // Allocate sentinel node on the game's own heap so dwList::FreeOwnedNodes frees it cleanly
+        // 1. Allocate sentinel node on the game's own heap
+        step = 1;
         DWListNode* sentinel = (DWListNode*)GameHeapAlloc(sizeof(DWListNode));
         if (!sentinel) {
             DeleteFileA(tmpPath);
@@ -463,18 +471,21 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         sentinel->pNext = sentinel;
         sentinel->pPrev = sentinel;
         sentinel->pData = nullptr;
-        g_remotePartNodes.pSentinel = sentinel;
+        newNodes.pSentinel = sentinel;
 
-        DWString dummyName = { 0, 0, nullptr };
+        // 2. Load .drd blueprint (pass NULL for pNameOut, matching dwGuiQuickView.cpp:120)
+        step = 2;
         typedef int (__cdecl *PFN_LoadDroid)(const char*, DWString*, DWList*);
-        int ok = ((PFN_LoadDroid)g_addr.fnLoadDroidFromFile)(tmpPath, &dummyName, &g_remotePartNodes);
+        int ok = ((PFN_LoadDroid)g_addr.fnLoadDroidFromFile)(tmpPath, nullptr, &newNodes);
         DeleteFileA(tmpPath);
         if (!ok) {
-            FreeRemoteCustomModelSafe();
+            DWHD_Log("MP: LoadDroidFromFile returned 0 for remote blueprint (keeping safe fallback model)");
+            CallThiscallListFreeOwned(&newNodes);
             return false;
         }
 
-        // Locate root part node (partType == 0x0B at offset +0x88)
+        // 3. Locate root part node (partType == 0x0B at offset +0x88)
+        step = 3;
         void* pRoot = nullptr;
         for (DWListNode* n = sentinel->pNext; n && n != sentinel; n = n->pNext) {
             if (n->pData && *(int32_t*)((uint8_t*)n->pData + 0x88) == 0x0B) {
@@ -483,24 +494,49 @@ static bool ApplyRemoteCustomDroidModelSafe() {
             }
         }
         if (!pRoot) {
-            FreeRemoteCustomModelSafe();
+            DWHD_Log("MP: Remote blueprint has no root node (keeping safe fallback model)");
+            CallThiscallListFreeOwned(&newNodes);
             return false;
         }
 
-        memset(g_remoteStatsBuf, 0, sizeof(g_remoteStatsBuf));
-        CallThiscallBuildStats(g_remoteStatsBuf, pRoot);
-        g_remoteStatsValid = true;
+        // 4. Bake merged 3D model + puppet class into temp buffer
+        step = 4;
+        memset(newStatsBuf, 0, sizeof(newStatsBuf));
+        CallThiscallBuildStats(newStatsBuf, pRoot);
+        newStatsBuilt = true;
 
-        // Swap remote droid thing's model & puppet class to the peer's baked custom droid!
-        void* pModel = g_remoteStatsBuf + 0x68;
-        float sx = *(float*)(g_remoteStatsBuf + 0xF8);
-        float sy = *(float*)(g_remoteStatsBuf + 0xFC);
-        float sz = *(float*)(g_remoteStatsBuf + 0x100);
-        float radius = sqrtf(sx * sx + sy * sy + sz * sz) * 0.5f;
-        if (isfinite(radius) && radius > 0.05f && radius < 20.0f) {
-            *(float*)((uint8_t*)pModel + 0x38) = radius;
+        void* pNewModel = newStatsBuf + 0x68;
+        int32_t numGeosets = *(int32_t*)((uint8_t*)pNewModel + 0x44);
+        int32_t numHNodes  = *(int32_t*)((uint8_t*)pNewModel + 0x64);
+        void*   hNodesPtr  = *(void**)((uint8_t*)pNewModel + 0x68);
+        if (numGeosets <= 0 || numHNodes <= 0 || !hNodesPtr) {
+            DWHD_Log("MP: Baked remote model invalid (geosets=%d hnodes=%d ptr=0x%p), keeping fallback",
+                     numGeosets, numHNodes, hNodesPtr);
+            CallThiscallFreeStats(newStatsBuf);
+            CallThiscallListFreeOwned(&newNodes);
+            return false;
         }
 
+        float sx = *(float*)(newStatsBuf + 0xF8);
+        float sy = *(float*)(newStatsBuf + 0xFC);
+        float sz = *(float*)(newStatsBuf + 0x100);
+        float radius = sqrtf(sx * sx + sy * sy + sz * sz) * 0.5f;
+        if (isfinite(radius) && radius > 0.05f && radius < 20.0f) {
+            *(float*)((uint8_t*)pNewModel + 0x38) = radius;
+        }
+
+        // 5. Commit atomically: ONLY NOW detach the old model and swap in the verified new model!
+        step = 5;
+        ((void(__cdecl*)(void*))g_addr.fnRdThingFreeEntry)(g_remoteThing + 0xC4);
+        FreeRemoteCustomModelSafe();
+
+        memcpy(g_remoteStatsBuf, newStatsBuf, sizeof(g_remoteStatsBuf));
+        g_remoteStatsValid = true;
+        g_remotePartNodes = newNodes;
+        newNodes.pSentinel = nullptr;
+        newStatsBuilt = false;
+
+        void* pModel = g_remoteStatsBuf + 0x68;
         ((void(__cdecl*)(void*, void*))g_addr.fnRdThingSetModel3)(g_remoteThing + 0xC4, pModel);
         ThingAnimClass(g_remoteThing) = g_remoteStatsBuf + 0x104;
 
@@ -514,13 +550,17 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         }
 
         g_remoteDroidAppliedHash = g_remoteDroidHash;
-        DWHD_Log("MP: Applied 2eme joueur's REAL custom 3D droid! (hash=0x%08X, %u bytes)",
-                 g_remoteDroidHash, g_remoteDroidSize);
+        DWHD_Log("MP: Applied 2eme joueur's REAL custom 3D droid! (hash=0x%08X, %u bytes, hnodes=%d)",
+                 g_remoteDroidHash, g_remoteDroidSize, numHNodes);
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         DeleteFileA(tmpPath);
-        DWHD_Log("MP: Exception in ApplyRemoteCustomDroidModelSafe (safely caught)");
-        FreeRemoteCustomModelSafe();
+        DWHD_Log("MP: Exception in ApplyRemoteCustomDroidModelSafe at step=%d (fallback kept, no crash!)", step);
+        // Clean up only the temp objects if they were created (g_remoteThing untouched unless step==5)
+        __try {
+            if (newStatsBuilt) CallThiscallFreeStats(newStatsBuf);
+            if (newNodes.pSentinel) CallThiscallListFreeOwned(&newNodes);
+        } __except(EXCEPTION_EXECUTE_HANDLER) {}
         return false;
     }
 #else

@@ -62,6 +62,12 @@ struct EngineAddrs {
     uintptr_t fnRdThingFreeEntry;
     uintptr_t fnRdThingSetModel3;
     uintptr_t fnRdPuppetNew;
+    uintptr_t fnRegMatLoader;
+    uintptr_t fnRegMatUnloader;
+    uintptr_t fnRegModLoader;
+    uintptr_t fnRegModUnloader;
+    uintptr_t fnRegKeyLoader;
+    uintptr_t fnRegKeyUnloader;
 };
 
 static constexpr EngineAddrs ADDRS_EN_V10 = {
@@ -81,7 +87,8 @@ static constexpr EngineAddrs ADDRS_EN_V10 = {
     0x00432580, 0x004328F0,
     0x0040EF00, 0x0040F420,
     0x00402780,
-    0x00483060, 0x004830D0, 0x004820C0
+    0x00483060, 0x004830D0, 0x004820C0,
+    0x00481B00, 0x00481B10, 0x0047FE40, 0x0047FE50, 0x0047D850, 0x0047D860
 };
 
 static constexpr EngineAddrs ADDRS_FR_V101 = {
@@ -101,7 +108,8 @@ static constexpr EngineAddrs ADDRS_FR_V101 = {
     0x00432350, 0x004326C0,
     0x0040EEF0, 0x0040F410,
     0x00402780,
-    0x00482E30, 0x00482EA0, 0x00481E90
+    0x00482E30, 0x00482EA0, 0x00481E90,
+    0x004818D0, 0x004818E0, 0x0047FC10, 0x0047FC20, 0x0047D620, 0x0047D630
 };
 
 extern EngineAddrs g_addr;

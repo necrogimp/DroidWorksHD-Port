@@ -404,8 +404,43 @@ static void CallThiscallListFreeOwned(DWList* list) {
 #endif
 }
 
+// Temporarily detaches Sith mission-world asset loaders/unloaders so workshop
+// droid parts (parts\3do\*.3do, *.mat, *.key) load & free cleanly from dwHD.gob/dwCD.gob
+// even while a 3D mission world is open (mirrors dwSith_Startup / dwGuiInGame_StartMission).
+struct ScopedRawAssetLoaders {
+    typedef void* (__cdecl *PFN_Reg)(void*);
+    void *mL, *mU, *modL, *modU, *kL, *kU;
+    bool active;
+    ScopedRawAssetLoaders() : mL(0), mU(0), modL(0), modU(0), kL(0), kU(0), active(false) {
+#ifndef DWHD_MP_HEADLESS_TEST
+        if (g_addr.fnRegMatLoader && g_addr.fnRegModLoader && g_addr.fnRegKeyLoader) {
+            mL   = ((PFN_Reg)g_addr.fnRegMatLoader)(nullptr);
+            mU   = ((PFN_Reg)g_addr.fnRegMatUnloader)(nullptr);
+            modL = ((PFN_Reg)g_addr.fnRegModLoader)(nullptr);
+            modU = ((PFN_Reg)g_addr.fnRegModUnloader)(nullptr);
+            kL   = ((PFN_Reg)g_addr.fnRegKeyLoader)(nullptr);
+            kU   = ((PFN_Reg)g_addr.fnRegKeyUnloader)(nullptr);
+            active = true;
+        }
+#endif
+    }
+    ~ScopedRawAssetLoaders() {
+#ifndef DWHD_MP_HEADLESS_TEST
+        if (active) {
+            ((PFN_Reg)g_addr.fnRegMatLoader)(mL);
+            ((PFN_Reg)g_addr.fnRegMatUnloader)(mU);
+            ((PFN_Reg)g_addr.fnRegModLoader)(modL);
+            ((PFN_Reg)g_addr.fnRegModUnloader)(modU);
+            ((PFN_Reg)g_addr.fnRegKeyLoader)(kL);
+            ((PFN_Reg)g_addr.fnRegKeyUnloader)(kU);
+        }
+#endif
+    }
+};
+
 static void FreeRemoteCustomModelSafe() {
 #ifndef DWHD_MP_HEADLESS_TEST
+    ScopedRawAssetLoaders rawLoaders;
     int step = 0;
     __try {
         if (g_remoteStatsValid) {
@@ -454,6 +489,7 @@ static bool ApplyRemoteCustomDroidModelSafe() {
     static uint8_t newStatsBuf[0x4AC];
     bool newStatsBuilt = false;
     int step = 0;
+    ScopedRawAssetLoaders rawLoaders;
 
     __try {
         if (ThingType(g_remoteThing) == 0 || (ThingFlags(g_remoteThing) & 2)) {
@@ -505,13 +541,15 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         CallThiscallBuildStats(newStatsBuf, pRoot);
         newStatsBuilt = true;
 
-        void* pNewModel = newStatsBuf + 0x68;
-        int32_t numGeosets = *(int32_t*)((uint8_t*)pNewModel + 0x44);
-        int32_t numHNodes  = *(int32_t*)((uint8_t*)pNewModel + 0x64);
-        void*   hNodesPtr  = *(void**)((uint8_t*)pNewModel + 0x68);
-        if (numGeosets <= 0 || numHNodes <= 0 || !hNodesPtr) {
-            DWHD_Log("MP: Baked remote model invalid (geosets=%d hnodes=%d ptr=0x%p), keeping fallback",
-                     numGeosets, numHNodes, hNodesPtr);
+        // 32-bit DroidWorks rdModel3 layout (verified from dwDroidStats::Build @ 0x0040EF70):
+        //   +0x20: numGeosets, +0x28: geosets[0].meshes, +0x54: numHierarchyNodes, +0x58: hierarchyNodes
+        void*   pNewModel  = newStatsBuf + 0x68;
+        void*   meshesPtr  = *(void**)((uint8_t*)pNewModel + 0x28);
+        int32_t numHNodes  = *(int32_t*)((uint8_t*)pNewModel + 0x54);
+        void*   hNodesPtr  = *(void**)((uint8_t*)pNewModel + 0x58);
+        if (!meshesPtr || numHNodes <= 0 || !hNodesPtr) {
+            DWHD_Log("MP: Baked remote model invalid (meshes=0x%p hnodes=%d ptr=0x%p), keeping fallback",
+                     meshesPtr, numHNodes, hNodesPtr);
             CallThiscallFreeStats(newStatsBuf);
             CallThiscallListFreeOwned(&newNodes);
             return false;

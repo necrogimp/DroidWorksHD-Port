@@ -407,40 +407,47 @@ static void CallThiscallListFreeOwned(DWList* list) {
 // Temporarily detaches Sith mission-world asset loaders/unloaders so workshop
 // droid parts (parts\3do\*.3do, *.mat, *.key) load & free cleanly from dwHD.gob/dwCD.gob
 // even while a 3D mission world is open (mirrors dwSith_Startup / dwGuiInGame_StartMission).
-struct ScopedRawAssetLoaders {
-    typedef void* (__cdecl *PFN_Reg)(void*);
+struct SavedAssetLoaders {
     void *mL, *mU, *modL, *modU, *kL, *kU;
     bool active;
-    ScopedRawAssetLoaders() : mL(0), mU(0), modL(0), modU(0), kL(0), kU(0), active(false) {
-#ifndef DWHD_MP_HEADLESS_TEST
-        if (g_addr.fnRegMatLoader && g_addr.fnRegModLoader && g_addr.fnRegKeyLoader) {
-            mL   = ((PFN_Reg)g_addr.fnRegMatLoader)(nullptr);
-            mU   = ((PFN_Reg)g_addr.fnRegMatUnloader)(nullptr);
-            modL = ((PFN_Reg)g_addr.fnRegModLoader)(nullptr);
-            modU = ((PFN_Reg)g_addr.fnRegModUnloader)(nullptr);
-            kL   = ((PFN_Reg)g_addr.fnRegKeyLoader)(nullptr);
-            kU   = ((PFN_Reg)g_addr.fnRegKeyUnloader)(nullptr);
-            active = true;
-        }
-#endif
-    }
-    ~ScopedRawAssetLoaders() {
-#ifndef DWHD_MP_HEADLESS_TEST
-        if (active) {
-            ((PFN_Reg)g_addr.fnRegMatLoader)(mL);
-            ((PFN_Reg)g_addr.fnRegMatUnloader)(mU);
-            ((PFN_Reg)g_addr.fnRegModLoader)(modL);
-            ((PFN_Reg)g_addr.fnRegModUnloader)(modU);
-            ((PFN_Reg)g_addr.fnRegKeyLoader)(kL);
-            ((PFN_Reg)g_addr.fnRegKeyUnloader)(kU);
-        }
-#endif
-    }
 };
+
+static SavedAssetLoaders DetachRawAssetLoaders() {
+    SavedAssetLoaders s = {};
+#ifndef DWHD_MP_HEADLESS_TEST
+    typedef void* (__cdecl *PFN_Reg)(void*);
+    if (g_addr.fnRegMatLoader && g_addr.fnRegModLoader && g_addr.fnRegKeyLoader) {
+        s.mL   = ((PFN_Reg)g_addr.fnRegMatLoader)(nullptr);
+        s.mU   = ((PFN_Reg)g_addr.fnRegMatUnloader)(nullptr);
+        s.modL = ((PFN_Reg)g_addr.fnRegModLoader)(nullptr);
+        s.modU = ((PFN_Reg)g_addr.fnRegModUnloader)(nullptr);
+        s.kL   = ((PFN_Reg)g_addr.fnRegKeyLoader)(nullptr);
+        s.kU   = ((PFN_Reg)g_addr.fnRegKeyUnloader)(nullptr);
+        s.active = true;
+    }
+#endif
+    return s;
+}
+
+static void RestoreRawAssetLoaders(const SavedAssetLoaders& s) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    typedef void* (__cdecl *PFN_Reg)(void*);
+    if (s.active) {
+        ((PFN_Reg)g_addr.fnRegMatLoader)(s.mL);
+        ((PFN_Reg)g_addr.fnRegMatUnloader)(s.mU);
+        ((PFN_Reg)g_addr.fnRegModLoader)(s.modL);
+        ((PFN_Reg)g_addr.fnRegModUnloader)(s.modU);
+        ((PFN_Reg)g_addr.fnRegKeyLoader)(s.kL);
+        ((PFN_Reg)g_addr.fnRegKeyUnloader)(s.kU);
+    }
+#else
+    (void)s;
+#endif
+}
 
 static void FreeRemoteCustomModelSafe() {
 #ifndef DWHD_MP_HEADLESS_TEST
-    ScopedRawAssetLoaders rawLoaders;
+    SavedAssetLoaders savedL = DetachRawAssetLoaders();
     int step = 0;
     __try {
         if (g_remoteStatsValid) {
@@ -462,6 +469,7 @@ static void FreeRemoteCustomModelSafe() {
         g_remoteStatsValid = false;
         g_remotePartNodes.pSentinel = nullptr;
     }
+    RestoreRawAssetLoaders(savedL);
 #endif
     g_remoteDroidAppliedHash = 0;
 }
@@ -489,11 +497,12 @@ static bool ApplyRemoteCustomDroidModelSafe() {
     static uint8_t newStatsBuf[0x4AC];
     bool newStatsBuilt = false;
     int step = 0;
-    ScopedRawAssetLoaders rawLoaders;
+    SavedAssetLoaders savedL = DetachRawAssetLoaders();
 
     __try {
         if (ThingType(g_remoteThing) == 0 || (ThingFlags(g_remoteThing) & 2)) {
             DeleteFileA(tmpPath);
+            RestoreRawAssetLoaders(savedL);
             return false;
         }
 
@@ -502,6 +511,7 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         DWListNode* sentinel = (DWListNode*)GameHeapAlloc(sizeof(DWListNode));
         if (!sentinel) {
             DeleteFileA(tmpPath);
+            RestoreRawAssetLoaders(savedL);
             return false;
         }
         sentinel->pNext = sentinel;
@@ -517,6 +527,7 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         if (!ok) {
             DWHD_Log("MP: LoadDroidFromFile returned 0 for remote blueprint (keeping safe fallback model)");
             CallThiscallListFreeOwned(&newNodes);
+            RestoreRawAssetLoaders(savedL);
             return false;
         }
 
@@ -532,6 +543,7 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         if (!pRoot) {
             DWHD_Log("MP: Remote blueprint has no root node (keeping safe fallback model)");
             CallThiscallListFreeOwned(&newNodes);
+            RestoreRawAssetLoaders(savedL);
             return false;
         }
 
@@ -552,6 +564,7 @@ static bool ApplyRemoteCustomDroidModelSafe() {
                      meshesPtr, numHNodes, hNodesPtr);
             CallThiscallFreeStats(newStatsBuf);
             CallThiscallListFreeOwned(&newNodes);
+            RestoreRawAssetLoaders(savedL);
             return false;
         }
 
@@ -564,6 +577,10 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         }
 
         // 5. Commit atomically: ONLY NOW detach the old model and swap in the verified new model!
+        // Note: restore Sith loaders after FreeRemoteCustomModelSafe
+        RestoreRawAssetLoaders(savedL);
+        savedL.active = false;
+
         step = 5;
         ((void(__cdecl*)(void*))g_addr.fnRdThingFreeEntry)(g_remoteThing + 0xC4);
         FreeRemoteCustomModelSafe();
@@ -599,6 +616,7 @@ static bool ApplyRemoteCustomDroidModelSafe() {
             if (newStatsBuilt) CallThiscallFreeStats(newStatsBuf);
             if (newNodes.pSentinel) CallThiscallListFreeOwned(&newNodes);
         } __except(EXCEPTION_EXECUTE_HANDLER) {}
+        RestoreRawAssetLoaders(savedL);
         return false;
     }
 #else

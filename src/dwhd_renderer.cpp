@@ -517,7 +517,7 @@ static void SafeResolve3D() {
     g_ctx->ResolveSubresource(g_tex3DResolve, 0, g_tex3DMSAA, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
 }
 
-static void ShutdownD3D11Internal(bool forRecovery);
+static void ShutdownD3D11Internal(bool forRecovery, bool skipFlush);
 
 bool InitD3D11(HWND hwnd) {
     if (g_dev && g_hwnd == hwnd) return true;
@@ -831,12 +831,12 @@ void InvalidateTextureCache() {
     g_texCache.clear();
 }
 
-static void ShutdownD3D11Internal(bool forRecovery) {
+static void ShutdownD3D11Internal(bool forRecovery, bool skipFlush = false) {
     if (!forRecovery) {
         Watchdog_Stop();
     }
     HudShutdown();
-    if (g_ctx) {
+    if (g_ctx && !skipFlush) {
         g_ctx->ClearState();
         g_ctx->Flush();
     }
@@ -1791,6 +1791,7 @@ void PresentPrimaryIfDirty(bool force) {
     bool inGameplay = IsIn3DGameplay();
     // Only VSync-block during 3D gameplay (60 FPS locked). In Workshop/menus, use non-blocking
     // Present(0, 0) capped at 60Hz above so unfolding UI animations stay snappy and never stall!
+    // Note: in D3D11, calling Flush() on a DEVICE_REMOVED Intel Iris Xe context deadlocks inside igd10um32xe.DLL!
     HRESULT hrPres = g_swap->Present((inGameplay && g_cfg.vsync) ? 1 : 0, 0);
     if (FAILED(hrPres)) {
         g_presentFailCount++;
@@ -1805,8 +1806,8 @@ void PresentPrimaryIfDirty(bool force) {
             g_deviceRecoverAttempts < 3 && g_hwnd) {
             g_deviceRecoverAttempts++;
             HWND savedHwnd = g_hwnd;
-            DWHD_Log("Attempting D3D11 device recovery #%d...", g_deviceRecoverAttempts);
-            ShutdownD3D11Internal(true);
+            DWHD_Log("Attempting D3D11 device recovery #%d (skipFlush=1)...", g_deviceRecoverAttempts);
+            ShutdownD3D11Internal(true, true);
             if (InitD3D11(savedHwnd)) {
                 DWHD_Log("D3D11 device recovery #%d SUCCEEDED!", g_deviceRecoverAttempts);
                 g_presentFailCount = 0;

@@ -110,6 +110,7 @@ static DWORD        g_byeQuarantineUntilMs = 0; // ignore stray in-flight STATE 
 static DWORD        g_lastRxMs = 0;
 static DWORD        g_lastStateTxMs = 0;
 static DWORD        g_lastObjTxMs = 0;
+static DWORD        g_lastGoalTxMs = 0;
 static DWORD        g_lastDiscoverTxMs = 0;
 static DWORD        g_lastEchoPeerTs = 0;
 static int          g_pingMs = 0;
@@ -896,6 +897,118 @@ static void UpdateRemoteDroidTransform(uint8_t* world, float dt) {
 }
 
 // =========================================================================
+// Shared Co-op Mission Objectives (bins 1..9) & Key Collectibles (bins 32..36)
+// Keeps private bins (10..12 droid caps, 15..18 consumables, 20..21 battery) untouched!
+// =========================================================================
+static const int kSharedGoalBins[MP_SHARED_GOAL_BINS] = {
+    1, 2, 3, 4, 5, 6, 7, 8, 9,   // objective1..objective8 + advisory
+    32, 33, 34, 35, 36           // phrik nugget, data disk, crystal 1/2/3
+};
+
+static void RefreshLocalHudInventory() {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_addr.fnWidgetDispatch) return;
+    struct DWWidgetMsg { uint32_t code; void* pSender; uint32_t param; void* pTarget; };
+    DWWidgetMsg msg = { 0x1F4Bu, nullptr, 0u, nullptr };
+    typedef void (__fastcall *PFN_Dispatch)(void* msgECX, void* dummyEDX, void* pOverride);
+    ((PFN_Dispatch)g_addr.fnWidgetDispatch)(&msg, nullptr, nullptr);
+#endif
+}
+
+static void BroadcastObjectivesIfNeeded(uint8_t* localPlayer, DWORD now) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_connected || !g_hasPeerAddr || !g_localInMission || !g_remoteInMission) return;
+    if (g_localLevelHash == 0 || g_localLevelHash != g_remoteLevelHash || !localPlayer) return;
+    if (!g_addr.fnInvGet) return;
+    if ((now - g_lastGoalTxMs) < 250) return; // 4 Hz reliable state sync (immune to packet drops!)
+    g_lastGoalTxMs = now;
+
+    __try {
+        typedef float (__cdecl *PFN_InvGet)(void*, int);
+        PFN_InvGet fnGet = (PFN_InvGet)g_addr.fnInvGet;
+
+        MPObjectiveSyncPacket pkt = {};
+        pkt.hdr.magic = MP_MAGIC;
+        pkt.hdr.version = MP_PROTO_VER;
+        pkt.hdr.type = MP_PKT_OBJ_GOALS;
+        pkt.hdr.seq = ++g_txSeq;
+        pkt.hdr.timestampMs = now;
+        pkt.hdr.echoTimestampMs = g_lastEchoPeerTs;
+        pkt.levelHash = g_localLevelHash;
+
+        bool anyNonZero = false;
+        for (uint32_t i = 0; i < MP_SHARED_GOAL_BINS; ++i) {
+            float v = fnGet(localPlayer, kSharedGoalBins[i]);
+            if (isfinite(v) && v > 0.0f) {
+                pkt.values[i] = v;
+                anyNonZero = true;
+            }
+        }
+        if (anyNonZero) {
+            SendRawPacket(&pkt, sizeof(pkt), g_peerAddr);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
+#else
+    (void)localPlayer; (void)now;
+#endif
+}
+
+static void ApplyRemoteObjectiveSync(const MPObjectiveSyncPacket& pkt) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_localInMission || pkt.levelHash == 0 || pkt.levelHash != g_localLevelHash) return;
+    if (!g_addr.fnInvGet || !g_addr.fnInvSet) return;
+
+    uint8_t* world = *(uint8_t**)ADDR_SITH_CUR_WORLD;
+    uint8_t* localPlayer = *(uint8_t**)ADDR_SITH_LOCAL_PLAYER;
+    if (!world || world != g_trackedWorld || !localPlayer) return;
+
+    __try {
+        typedef float (__cdecl *PFN_InvGet)(void*, int);
+        typedef void  (__cdecl *PFN_InvSet)(void*, int, float);
+        typedef void  (__cdecl *PFN_InvAvail)(void*, int, int);
+        PFN_InvGet   fnGet   = (PFN_InvGet)g_addr.fnInvGet;
+        PFN_InvSet   fnSet   = (PFN_InvSet)g_addr.fnInvSet;
+        PFN_InvAvail fnAvail = (PFN_InvAvail)g_addr.fnInvSetAvail;
+
+        bool anyUpdated = false;
+        int  firstUpdatedBin = -1;
+        for (uint32_t i = 0; i < MP_SHARED_GOAL_BINS; ++i) {
+            float remVal = pkt.values[i];
+            if (!isfinite(remVal) || remVal <= 0.0f || remVal > 10000.0f) continue;
+
+            int bin = kSharedGoalBins[i];
+            float curVal = fnGet(localPlayer, bin);
+            if (!isfinite(curVal)) curVal = 0.0f;
+
+            if (remVal > curVal + 0.001f) {
+                fnSet(localPlayer, bin, remVal);
+                if (bin >= 32 && fnAvail) {
+                    fnAvail(localPlayer, bin, 1);
+                }
+                anyUpdated = true;
+                if (firstUpdatedBin < 0) firstUpdatedBin = bin;
+                DWHD_Log("MP: Synced shared Co-op objective/item bin=%d (%.1f -> %.1f) from %s!",
+                         bin, curVal, remVal, g_peerName);
+            }
+        }
+
+        if (anyUpdated) {
+            RefreshLocalHudInventory();
+            SetToast("Objectif valide en Co-op par %s!", g_peerName);
+            char msg[80];
+            _snprintf_s(msg, sizeof(msg), _TRUNCATE, "[CO-OP] Objectif valide par %s!", g_peerName);
+            ConsoleNotify(msg);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        DWHD_Log("MP: Exception in ApplyRemoteObjectiveSync (safely caught)");
+    }
+#else
+    (void)pkt;
+#endif
+}
+
+// =========================================================================
 // Dynamic World Object Sync (Crates, Blocks, Doors, Moving Platforms)
 // =========================================================================
 static bool IsSyncableDynamicThing(uint8_t* t, uint8_t* localPlayer) {
@@ -1458,6 +1571,14 @@ static void PumpIncomingPackets(DWORD now) {
                 }
                 break;
             }
+            case MP_PKT_OBJ_GOALS: {
+                if (n >= (int)sizeof(MPObjectiveSyncPacket)) {
+                    const MPObjectiveSyncPacket* gs = (const MPObjectiveSyncPacket*)buf;
+                    g_lastRxMs = now;
+                    ApplyRemoteObjectiveSync(*gs);
+                }
+                break;
+            }
             case MP_PKT_BYE: {
                 if (g_connected) {
                     SetToast("%s s'est deconnecte.", g_peerName);
@@ -1627,6 +1748,7 @@ void MP_OnGameTick() {
             UpdateRemoteDroidTransform(world, dt);
         }
         BroadcastLocalDroidIfNeeded(GetTickCount());
+        BroadcastObjectivesIfNeeded(localPlayer, GetTickCount());
         BroadcastDynamicObjectsIfNeeded(world, localPlayer, GetTickCount());
     } else {
         if (g_remoteThing) {

@@ -20,6 +20,7 @@ enum MPPacketType : uint8_t {
     MP_PKT_DOOR_MOVE    = 0x22, // Smooth path-mover sync (sithTrackThing_MoveToFrame: doors/elevators)
     MP_PKT_COG_EVENT    = 0x24, // Interactive COG trigger sync (sithCog_SendMessageEx: switches/puzzles)
     MP_PKT_DROID_DATA   = 0x26, // Chunked .drd blueprint sync (real custom 3D droid appearance!)
+    MP_PKT_OBJ_GOALS    = 0x28, // Shared Co-op mission objectives (bins 1..9) & key collectibles (bins 32..36)
     MP_PKT_BYE          = 0xFF  // Graceful disconnect
 };
 
@@ -89,6 +90,14 @@ struct MPDroidDataPacket {
     uint16_t       chunkSize;
     uint16_t       reserved;
     uint8_t        data[MP_DROID_CHUNK_SZ];
+};
+
+static constexpr uint32_t MP_SHARED_GOAL_BINS = 14;
+
+struct MPObjectiveSyncPacket {
+    MPPacketHeader hdr;
+    uint32_t       levelHash;
+    float          values[MP_SHARED_GOAL_BINS]; // bins 1..9 (objectives/advisory) + 32..36 (nugget/data/crystals)
 };
 
 struct MPSyncObjEntry {

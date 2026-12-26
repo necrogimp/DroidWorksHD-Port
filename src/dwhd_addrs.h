@@ -70,6 +70,10 @@ struct EngineAddrs {
     uintptr_t fnRegKeyUnloader;
     uintptr_t fnCogFreezePlayer;
     uintptr_t fnCogUnfreezePlayer;
+    uintptr_t fnInvGet;
+    uintptr_t fnInvSet;
+    uintptr_t fnInvSetAvail;
+    uintptr_t fnWidgetDispatch;
 };
 
 static constexpr EngineAddrs ADDRS_EN_V10 = {
@@ -91,7 +95,8 @@ static constexpr EngineAddrs ADDRS_EN_V10 = {
     0x00402780,
     0x00483060, 0x004830D0, 0x004820C0,
     0x00481B00, 0x00481B10, 0x0047FE40, 0x0047FE50, 0x0047D850, 0x0047D860,
-    0x0044C270, 0x0044C2E0
+    0x0044C270, 0x0044C2E0,
+    0x00451E50, 0x00451E90, 0x00451FE0, 0x00444D00
 };
 
 static constexpr EngineAddrs ADDRS_FR_V101 = {
@@ -113,7 +118,8 @@ static constexpr EngineAddrs ADDRS_FR_V101 = {
     0x00402780,
     0x00482E30, 0x00482EA0, 0x00481E90,
     0x004818D0, 0x004818E0, 0x0047FC10, 0x0047FC20, 0x0047D620, 0x0047D630,
-    0x0044C060, 0x0044C0D0
+    0x0044C060, 0x0044C0D0,
+    0x00451C40, 0x00451C80, 0x00451DD0, 0x00444AE0
 };
 
 extern EngineAddrs g_addr;

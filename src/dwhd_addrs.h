@@ -50,6 +50,18 @@ struct EngineAddrs {
     uintptr_t fnPuppetPlayMode;
     uintptr_t fnCogSendMessageEx;
     uintptr_t fnTrackMoveToFrame;
+
+    // Custom droid blueprint sync (real 3D droid appearance for Co-op!)
+    uintptr_t dwMain_pHS;
+    uintptr_t dwCore_pWorkspaceNodes;
+    uintptr_t fnSaveDroidToFile;
+    uintptr_t fnLoadDroidFromFile;
+    uintptr_t fnDroidStatsBuild;
+    uintptr_t fnDroidStatsFree;
+    uintptr_t fnListFreeOwned;
+    uintptr_t fnRdThingFreeEntry;
+    uintptr_t fnRdThingSetModel3;
+    uintptr_t fnRdPuppetNew;
 };
 
 static constexpr EngineAddrs ADDRS_EN_V10 = {
@@ -64,7 +76,12 @@ static constexpr EngineAddrs ADDRS_EN_V10 = {
     0x005426A8, 0x0054CBDC,
     0x00461900, 0x00461330, 0x004613E0, 0x00461730,
     0x00460E20, 0x004580D0,
-    0x00455740, 0x00452BE0, 0x0046C7C0
+    0x00455740, 0x00452BE0, 0x0046C7C0,
+    0x006B6258, 0x0053D984,
+    0x00432580, 0x004328F0,
+    0x0040EF00, 0x0040F420,
+    0x00402780,
+    0x00483060, 0x004830D0, 0x004820C0
 };
 
 static constexpr EngineAddrs ADDRS_FR_V101 = {
@@ -79,7 +96,12 @@ static constexpr EngineAddrs ADDRS_FR_V101 = {
     0x00542748, 0x0054CC7C,
     0x004616D0, 0x00461100, 0x004611B0, 0x00461500,
     0x00460BF0, 0x00457EB0,
-    0x00455530, 0x004529D0, 0x0046C590
+    0x00455530, 0x004529D0, 0x0046C590,
+    0x006B62F8, 0x0053DA24,
+    0x00432350, 0x004326C0,
+    0x0040EEF0, 0x0040F410,
+    0x00402780,
+    0x00482E30, 0x00482EA0, 0x00481E90
 };
 
 extern EngineAddrs g_addr;

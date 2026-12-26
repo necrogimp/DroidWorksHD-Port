@@ -19,6 +19,7 @@ enum MPPacketType : uint8_t {
     MP_PKT_OBJ_DELTA    = 0x20, // 20 Hz dynamic world objects (pushable crates/blocks)
     MP_PKT_DOOR_MOVE    = 0x22, // Smooth path-mover sync (sithTrackThing_MoveToFrame: doors/elevators)
     MP_PKT_COG_EVENT    = 0x24, // Interactive COG trigger sync (sithCog_SendMessageEx: switches/puzzles)
+    MP_PKT_DROID_DATA   = 0x26, // Chunked .drd blueprint sync (real custom 3D droid appearance!)
     MP_PKT_BYE          = 0xFF  // Graceful disconnect
 };
 
@@ -75,6 +76,19 @@ struct MPCogEventPacket {
     int32_t        sourceIdx;
     int32_t        linkId;
     float          params[4];
+};
+
+static constexpr uint32_t MP_DROID_MAX_BYTES = 4096;
+static constexpr uint32_t MP_DROID_CHUNK_SZ  = 256;
+
+struct MPDroidDataPacket {
+    MPPacketHeader hdr;
+    uint32_t       blueprintHash;
+    uint16_t       totalSize;
+    uint16_t       offset;
+    uint16_t       chunkSize;
+    uint16_t       reserved;
+    uint8_t        data[MP_DROID_CHUNK_SZ];
 };
 
 struct MPSyncObjEntry {

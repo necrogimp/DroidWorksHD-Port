@@ -137,6 +137,27 @@ static DWORD        g_remotePoseRxMs = 0;
 // Spawned remote droid thing in current sithWorld (ALWAYS cleared on level unload!)
 static uint8_t*     g_remoteThing = nullptr;
 
+// Custom 3D droid blueprint sync state (real parts, colors, heads, arms, legs!)
+struct DWListNode { DWListNode* pNext; DWListNode* pPrev; void* pData; };
+struct DWList     { DWListNode* pSentinel; };
+struct DWString   { uint32_t length; uint32_t capacity; char* pBuffer; };
+
+static uint8_t      g_localDroidData[MP_DROID_MAX_BYTES];
+static uint32_t     g_localDroidSize = 0;
+static uint32_t     g_localDroidHash = 0;
+static DWORD        g_lastDroidTxMs = 0;
+
+static uint8_t      g_remoteDroidData[MP_DROID_MAX_BYTES];
+static uint32_t     g_remoteDroidRxMask = 0;
+static uint32_t     g_remoteDroidSize = 0;
+static uint32_t     g_remoteDroidHash = 0;
+static bool         g_remoteDroidReady = false;
+static uint32_t     g_remoteDroidAppliedHash = 0;
+
+static DWList       g_remotePartNodes = { nullptr };
+static uint8_t      g_remoteStatsBuf[0x4AC];
+static bool         g_remoteStatsValid = false;
+
 // Co-op v2 state: puppet animations, smooth MoveToFrame doors, COG events
 static uint8_t      g_localAnimMajor = 0;
 static uint8_t      g_localAnimSub = 0;
@@ -335,22 +356,298 @@ static bool OpenUdpSocket(bool bindPort, int port) {
 // =========================================================================
 // Safe Sith Engine Remote Droid Management
 // =========================================================================
+static uint32_t HashBytesFNV(const uint8_t* data, uint32_t len) {
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0; i < len; ++i) {
+        h ^= data[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void* GameHeapAlloc(size_t bytes) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    void* pHS = *(void**)g_addr.dwMain_pHS;
+    if (!pHS) return nullptr;
+    typedef void* (__cdecl *PFN_Alloc)(size_t);
+    PFN_Alloc fn = *(PFN_Alloc*)((uint8_t*)pHS + 0x20);
+    return fn ? fn(bytes) : nullptr;
+#else
+    (void)bytes; return nullptr;
+#endif
+}
+
+static void CallThiscallBuildStats(void* statsBuf, void* pRoot) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    typedef void* (__fastcall *PFN_Build)(void* self, void* dummyEdx, void* root);
+    ((PFN_Build)g_addr.fnDroidStatsBuild)(statsBuf, nullptr, pRoot);
+#else
+    (void)statsBuf; (void)pRoot;
+#endif
+}
+
+static void CallThiscallFreeStats(void* statsBuf) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    typedef void (__fastcall *PFN_Free)(void* self, void* dummyEdx);
+    ((PFN_Free)g_addr.fnDroidStatsFree)(statsBuf, nullptr);
+#else
+    (void)statsBuf;
+#endif
+}
+
+static void CallThiscallListFreeOwned(DWList* list) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    typedef void (__fastcall *PFN_FreeOwned)(void* self, void* dummyEdx);
+    ((PFN_FreeOwned)g_addr.fnListFreeOwned)(list, nullptr);
+#else
+    (void)list;
+#endif
+}
+
+static void FreeRemoteCustomModelSafe() {
+#ifndef DWHD_MP_HEADLESS_TEST
+    int step = 0;
+    __try {
+        if (g_remoteStatsValid) {
+            step = 1;
+            CallThiscallFreeStats(g_remoteStatsBuf);
+            g_remoteStatsValid = false;
+        }
+        if (g_remotePartNodes.pSentinel) {
+            step = 2;
+            // Free only if sentinel is valid and linked into itself
+            DWListNode* s = g_remotePartNodes.pSentinel;
+            if (s->pNext && s->pPrev) {
+                CallThiscallListFreeOwned(&g_remotePartNodes);
+            }
+            g_remotePartNodes.pSentinel = nullptr;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        DWHD_Log("MP: Exception freeing remote custom droid model at step=%d (safely caught)", step);
+        g_remoteStatsValid = false;
+        g_remotePartNodes.pSentinel = nullptr;
+    }
+#endif
+    g_remoteDroidAppliedHash = 0;
+}
+
+static bool ApplyRemoteCustomDroidModelSafe() {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_remoteThing || !g_remoteDroidReady || g_remoteDroidSize == 0) return false;
+    if (g_remoteDroidAppliedHash == g_remoteDroidHash && g_remoteStatsValid) return true;
+    if (!g_addr.fnLoadDroidFromFile || !g_addr.fnDroidStatsBuild || !g_addr.fnRdThingSetModel3) return false;
+
+    char tmpPath[MAX_PATH];
+    _snprintf_s(tmpPath, sizeof(tmpPath), _TRUNCATE, "%s\\_dwmp_remote.drd", g_gameDir);
+    FILE* f = nullptr;
+    if (fopen_s(&f, tmpPath, "wb") != 0 || !f) return false;
+    fwrite(g_remoteDroidData, 1, g_remoteDroidSize, f);
+    fclose(f);
+
+    __try {
+        if (ThingType(g_remoteThing) == 0 || (ThingFlags(g_remoteThing) & 2)) {
+            DeleteFileA(tmpPath);
+            return false;
+        }
+
+        // Note: detach old model BEFORE freeing previous custom stats/nodes!
+        ((void(__cdecl*)(void*))g_addr.fnRdThingFreeEntry)(g_remoteThing + 0xC4);
+        FreeRemoteCustomModelSafe();
+
+        // Allocate sentinel node on the game's own heap so dwList::FreeOwnedNodes frees it cleanly
+        DWListNode* sentinel = (DWListNode*)GameHeapAlloc(sizeof(DWListNode));
+        if (!sentinel) {
+            DeleteFileA(tmpPath);
+            return false;
+        }
+        sentinel->pNext = sentinel;
+        sentinel->pPrev = sentinel;
+        sentinel->pData = nullptr;
+        g_remotePartNodes.pSentinel = sentinel;
+
+        DWString dummyName = { 0, 0, nullptr };
+        typedef int (__cdecl *PFN_LoadDroid)(const char*, DWString*, DWList*);
+        int ok = ((PFN_LoadDroid)g_addr.fnLoadDroidFromFile)(tmpPath, &dummyName, &g_remotePartNodes);
+        DeleteFileA(tmpPath);
+        if (!ok) {
+            FreeRemoteCustomModelSafe();
+            return false;
+        }
+
+        // Locate root part node (partType == 0x0B at offset +0x88)
+        void* pRoot = nullptr;
+        for (DWListNode* n = sentinel->pNext; n && n != sentinel; n = n->pNext) {
+            if (n->pData && *(int32_t*)((uint8_t*)n->pData + 0x88) == 0x0B) {
+                pRoot = n->pData;
+                break;
+            }
+        }
+        if (!pRoot) {
+            FreeRemoteCustomModelSafe();
+            return false;
+        }
+
+        memset(g_remoteStatsBuf, 0, sizeof(g_remoteStatsBuf));
+        CallThiscallBuildStats(g_remoteStatsBuf, pRoot);
+        g_remoteStatsValid = true;
+
+        // Swap remote droid thing's model & puppet class to the peer's baked custom droid!
+        void* pModel = g_remoteStatsBuf + 0x68;
+        float sx = *(float*)(g_remoteStatsBuf + 0xF8);
+        float sy = *(float*)(g_remoteStatsBuf + 0xFC);
+        float sz = *(float*)(g_remoteStatsBuf + 0x100);
+        float radius = sqrtf(sx * sx + sy * sy + sz * sz) * 0.5f;
+        if (isfinite(radius) && radius > 0.05f && radius < 20.0f) {
+            *(float*)((uint8_t*)pModel + 0x38) = radius;
+        }
+
+        ((void(__cdecl*)(void*, void*))g_addr.fnRdThingSetModel3)(g_remoteThing + 0xC4, pModel);
+        ThingAnimClass(g_remoteThing) = g_remoteStatsBuf + 0x104;
+
+        void* pPuppet = GameHeapAlloc(0x24);
+        if (pPuppet) {
+            memset(pPuppet, 0, 0x24);
+            ThingSithPuppet(g_remoteThing) = (uint8_t*)pPuppet;
+        }
+        if (!ThingRdPuppet(g_remoteThing)) {
+            ((void(__cdecl*)(void*))g_addr.fnRdPuppetNew)(g_remoteThing + 0xC4);
+        }
+
+        g_remoteDroidAppliedHash = g_remoteDroidHash;
+        DWHD_Log("MP: Applied 2eme joueur's REAL custom 3D droid! (hash=0x%08X, %u bytes)",
+                 g_remoteDroidHash, g_remoteDroidSize);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        DeleteFileA(tmpPath);
+        DWHD_Log("MP: Exception in ApplyRemoteCustomDroidModelSafe (safely caught)");
+        FreeRemoteCustomModelSafe();
+        return false;
+    }
+#else
+    return false;
+#endif
+}
+
+static void BroadcastLocalDroidIfNeeded(DWORD now) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_connected || !g_hasPeerAddr || !g_localInMission) return;
+    if (!g_addr.fnSaveDroidToFile || !g_addr.dwCore_pWorkspaceNodes) return;
+    if (g_localDroidSize > 0 && (now - g_lastDroidTxMs) < 3000) return;
+    g_lastDroidTxMs = now;
+
+    if (g_localDroidSize == 0) {
+        char tmpPath[MAX_PATH];
+        _snprintf_s(tmpPath, sizeof(tmpPath), _TRUNCATE, "%s\\_dwmp_local.drd", g_gameDir);
+        __try {
+            DWListNode* wsSentinel = *(DWListNode**)g_addr.dwCore_pWorkspaceNodes;
+            if (!wsSentinel) return;
+            DWList wsList = { wsSentinel };
+            char nameBuf[32] = "CoopDroid";
+            DWString dName = { (uint32_t)strlen(nameBuf), sizeof(nameBuf), nameBuf };
+            typedef int (__cdecl *PFN_SaveDroid)(const char*, DWString*, DWList*);
+            int ok = ((PFN_SaveDroid)g_addr.fnSaveDroidToFile)(tmpPath, &dName, &wsList);
+            if (!ok) return;
+        } __except(EXCEPTION_EXECUTE_HANDLER) {
+            return;
+        }
+
+        FILE* f = nullptr;
+        if (fopen_s(&f, tmpPath, "rb") == 0 && f) {
+            size_t got = fread(g_localDroidData, 1, MP_DROID_MAX_BYTES, f);
+            fclose(f);
+            DeleteFileA(tmpPath);
+            if (got > 16 && got < MP_DROID_MAX_BYTES) {
+                g_localDroidSize = (uint32_t)got;
+                g_localDroidHash = HashBytesFNV(g_localDroidData, g_localDroidSize);
+                DWHD_Log("MP: Captured local custom droid blueprint (%u bytes, hash=0x%08X)",
+                         g_localDroidSize, g_localDroidHash);
+            }
+        }
+    }
+
+    if (g_localDroidSize == 0) return;
+
+    uint32_t off = 0;
+    while (off < g_localDroidSize) {
+        uint32_t chunk = g_localDroidSize - off;
+        if (chunk > MP_DROID_CHUNK_SZ) chunk = MP_DROID_CHUNK_SZ;
+        MPDroidDataPacket pkt = {};
+        pkt.hdr.magic = MP_MAGIC;
+        pkt.hdr.version = MP_PROTO_VER;
+        pkt.hdr.type = MP_PKT_DROID_DATA;
+        pkt.hdr.seq = ++g_txSeq;
+        pkt.hdr.timestampMs = now;
+        pkt.hdr.echoTimestampMs = g_lastEchoPeerTs;
+        pkt.blueprintHash = g_localDroidHash;
+        pkt.totalSize = (uint16_t)g_localDroidSize;
+        pkt.offset = (uint16_t)off;
+        pkt.chunkSize = (uint16_t)chunk;
+        memcpy(pkt.data, g_localDroidData + off, chunk);
+        int bytes = (int)(offsetof(MPDroidDataPacket, data) + chunk);
+        SendRawPacket(&pkt, bytes, g_peerAddr);
+        off += chunk;
+    }
+#else
+    (void)now;
+#endif
+}
+
+static void HandleRemoteDroidChunk(const MPDroidDataPacket& pkt) {
+    if (pkt.totalSize == 0 || pkt.totalSize > MP_DROID_MAX_BYTES) return;
+    if (pkt.chunkSize == 0 || pkt.chunkSize > MP_DROID_CHUNK_SZ) return;
+    if ((uint32_t)pkt.offset + pkt.chunkSize > pkt.totalSize) return;
+    uint32_t chunkIdx = pkt.offset / MP_DROID_CHUNK_SZ;
+    if (chunkIdx >= 16) return;
+
+    if (pkt.blueprintHash != g_remoteDroidHash || pkt.totalSize != g_remoteDroidSize) {
+        memset(g_remoteDroidData, 0, sizeof(g_remoteDroidData));
+        g_remoteDroidHash = pkt.blueprintHash;
+        g_remoteDroidSize = pkt.totalSize;
+        g_remoteDroidRxMask = 0;
+        g_remoteDroidReady = false;
+    }
+
+    if (g_remoteDroidReady) return;
+
+    memcpy(g_remoteDroidData + pkt.offset, pkt.data, pkt.chunkSize);
+    g_remoteDroidRxMask |= (1u << chunkIdx);
+
+    uint32_t totalChunks = (pkt.totalSize + MP_DROID_CHUNK_SZ - 1) / MP_DROID_CHUNK_SZ;
+    uint32_t fullMask = (totalChunks >= 32) ? 0xFFFFFFFFu : ((1u << totalChunks) - 1u);
+    if ((g_remoteDroidRxMask & fullMask) == fullMask) {
+        if (HashBytesFNV(g_remoteDroidData, g_remoteDroidSize) == g_remoteDroidHash) {
+            g_remoteDroidReady = true;
+            DWHD_Log("MP: Received complete 2eme joueur droid blueprint (%u bytes, hash=0x%08X)",
+                     g_remoteDroidSize, g_remoteDroidHash);
+        } else {
+            g_remoteDroidRxMask = 0;
+        }
+    }
+}
+
 static void DestroyRemoteDroidSafe() {
 #ifndef DWHD_MP_HEADLESS_TEST
-    if (!g_remoteThing) return;
-    uint8_t* world = *(uint8_t**)ADDR_SITH_CUR_WORLD;
-    if (world && world == g_trackedWorld) {
-        __try {
-            if (ThingType(g_remoteThing) != 0) {
-                ((void(__cdecl*)(void*))FN_THING_DESTROY)(g_remoteThing);
+    if (g_remoteThing) {
+        uint8_t* world = *(uint8_t**)ADDR_SITH_CUR_WORLD;
+        if (world && world == g_trackedWorld) {
+            __try {
+                if (ThingType(g_remoteThing) != 0) {
+                    // Detach custom baked model/puppet class before destroying the thing
+                    if (g_remoteStatsValid) {
+                        ((void(__cdecl*)(void*))g_addr.fnRdThingFreeEntry)(g_remoteThing + 0xC4);
+                        ThingAnimClass(g_remoteThing) = nullptr;
+                    }
+                    ((void(__cdecl*)(void*))FN_THING_DESTROY)(g_remoteThing);
+                }
+            } __except(EXCEPTION_EXECUTE_HANDLER) {
+                DWHD_Log("MP: Exception while destroying remote droid (safely caught)");
             }
-        } __except(EXCEPTION_EXECUTE_HANDLER) {
-            DWHD_Log("MP: Exception while destroying remote droid (safely caught)");
         }
     }
 #endif
     g_remoteThing = nullptr;
     g_remotePoseValid = false;
+    FreeRemoteCustomModelSafe();
 }
 
 static bool SpawnRemoteDroidSafe(uint8_t* world, uint8_t* localPlayer) {
@@ -1038,6 +1335,14 @@ static void PumpIncomingPackets(DWORD now) {
                 }
                 break;
             }
+            case MP_PKT_DROID_DATA: {
+                if (n >= (int)offsetof(MPDroidDataPacket, data)) {
+                    const MPDroidDataPacket* dd = (const MPDroidDataPacket*)buf;
+                    g_lastRxMs = now;
+                    HandleRemoteDroidChunk(*dd);
+                }
+                break;
+            }
             case MP_PKT_BYE: {
                 if (g_connected) {
                     SetToast("%s s'est deconnecte.", g_peerName);
@@ -1103,6 +1408,10 @@ void MP_PollNetworkOnly() {
 void MP_OnLevelUnload() {
     // Called right BEFORE sithPlayer_Close frees level/player pointers -> ZERO dangling pointers!
     g_remoteThing = nullptr;
+    FreeRemoteCustomModelSafe();
+    g_localDroidSize = 0;
+    g_localDroidHash = 0;
+    g_lastDroidTxMs = 0;
     g_trackedWorld = nullptr;
     g_trackedLocalPlayer = nullptr;
     g_localInMission = false;
@@ -1193,11 +1502,15 @@ void MP_OnGameTick() {
         if (!g_remoteThing && g_remotePoseValid) {
             SpawnRemoteDroidSafe(world, localPlayer);
         }
+        if (g_remoteThing && g_remoteDroidReady && g_remoteDroidAppliedHash != g_remoteDroidHash) {
+            ApplyRemoteCustomDroidModelSafe();
+        }
         if (g_remoteThing) {
             float dt = *(float*)ADDR_SITH_DELTA_SECONDS;
             if (!isfinite(dt) || dt <= 0.0f || dt > 0.1f) dt = 0.01667f;
             UpdateRemoteDroidTransform(world, dt);
         }
+        BroadcastLocalDroidIfNeeded(GetTickCount());
         BroadcastDynamicObjectsIfNeeded(world, localPlayer, GetTickCount());
     } else {
         if (g_remoteThing) {

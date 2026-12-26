@@ -155,6 +155,8 @@ void MP_OnLocalDoorMove(void* thing, int goalFrame, float speed);
 void MP_OnLocalCogMessage(void* cog, int msgId, int senderType, int senderIdx,
                           int sourceType, int sourceIdx, int linkId,
                           float p0, float p1, float p2, float p3);
+bool MP_ShouldSuppressRemoteFreeze();
+bool MP_ConsumeSuppressedRemoteUnfreeze();
 
 // Hotkey actions (called from DWHD_WndProc on main thread)
 void MP_ToggleHost();      // F5

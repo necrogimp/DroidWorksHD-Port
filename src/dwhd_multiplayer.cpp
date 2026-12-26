@@ -171,6 +171,7 @@ static uint32_t     g_doorMovesRx = 0;
 static uint32_t     g_cogEventsRx = 0;
 static bool         g_applyingRemoteDoor = false;
 static bool         g_applyingRemoteCog = false;
+static int          g_suppressedRemoteFreezes = 0;
 
 struct DedupKey {
     int32_t a, b, c;
@@ -1131,6 +1132,24 @@ static void ApplyRemoteCogEvent(const MPCogEventPacket& pkt, DWORD now) {
 #endif
 }
 
+bool MP_ShouldSuppressRemoteFreeze() {
+    if (g_applyingRemoteCog) {
+        g_suppressedRemoteFreezes++;
+        DWHD_Log("MP: Suppressed dwFreezePlayer() from 2eme joueur's COG (local player stays free to move! pending=%d)",
+                 g_suppressedRemoteFreezes);
+        return true;
+    }
+    return false;
+}
+
+bool MP_ConsumeSuppressedRemoteUnfreeze() {
+    if (g_suppressedRemoteFreezes > 0) {
+        g_suppressedRemoteFreezes--;
+        return true;
+    }
+    return false;
+}
+
 void MP_OnLocalPuppetPlayMode(void* thing, int subMode) {
 #ifndef DWHD_MP_HEADLESS_TEST
     if (g_mode == MPMode::Off || !g_localInMission || !thing || thing != g_trackedLocalPlayer) return;
@@ -1517,6 +1536,7 @@ void MP_OnLevelUnload() {
     g_localAnimMajor = 0;
     g_localAnimSub = 0;
     g_remoteAppliedAnimSeq = 0;
+    g_suppressedRemoteFreezes = 0;
     memset(g_recentDoors, 0, sizeof(g_recentDoors));
     memset(g_recentCogs, 0, sizeof(g_recentCogs));
 }

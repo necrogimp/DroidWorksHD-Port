@@ -25,6 +25,8 @@ static uint8_t* g_trampolineTimeTick = nullptr;
 static uint8_t* g_trampolinePuppetPlay = nullptr;
 static uint8_t* g_trampolineTrackMove = nullptr;
 static uint8_t* g_trampolineCogSendEx = nullptr;
+static uint8_t* g_trampolineFreezePlayer = nullptr;
+static uint8_t* g_trampolineUnfreezePlayer = nullptr;
 
 static uint8_t* BuildTrampoline(uintptr_t targetAddr, size_t stealBytes) {
     uint8_t* mem = (uint8_t*)VirtualAlloc(nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -333,6 +335,20 @@ static float __cdecl Hook_sithCog_SendMessageEx(void* cog, int msgId, int sender
     return res;
 }
 
+static int __cdecl Hook_dwCog_FreezePlayer() {
+    if (MP_ShouldSuppressRemoteFreeze()) {
+        return 0;
+    }
+    return g_trampolineFreezePlayer ? ((int(__cdecl*)())g_trampolineFreezePlayer)() : 0;
+}
+
+static int __cdecl Hook_dwCog_UnfreezePlayer() {
+    if (MP_ConsumeSuppressedRemoteUnfreeze()) {
+        return 0;
+    }
+    return g_trampolineUnfreezePlayer ? ((int(__cdecl*)())g_trampolineUnfreezePlayer)() : 0;
+}
+
 // =========================================================================
 // Zero-Copy Language File Redirector & Unified FR/EN Save Redirector
 // Redirects dw*.gob and Movie\*.san -> Lang\FR\ or Lang\EN\ cleanly,
@@ -624,8 +640,21 @@ void InstallEngineHooks() {
             if (g_trampolineCogSendEx) okCog = WriteJump5(g_addr.fnCogSendMessageEx, (uintptr_t)&Hook_sithCog_SendMessageEx);
         }
 
-        DWHD_Log("Sith gameplay hooks installed: mainTick=%d playerClose=%d timeTick=%d slope15Hz=%d coopV2(pup=%d trk=%d cog=%d) (FixSlopes=%d)",
-                 (int)okTick, (int)okClose, (int)okTime, (int)okSlope, (int)okPuppet, (int)okTrack, (int)okCog, (int)g_cfg.fixSlopes);
+        bool okFreeze = false;
+        const uint8_t* sigFrz   = (const uint8_t*)g_addr.fnCogFreezePlayer;
+        const uint8_t* sigUnfrz = (const uint8_t*)g_addr.fnCogUnfreezePlayer;
+        if (sigFrz && sigFrz[0] == 0xA1 && sigFrz[5] == 0x40 &&
+            sigUnfrz && sigUnfrz[0] == 0xA1 && sigUnfrz[5] == 0x83) {
+            g_trampolineFreezePlayer   = BuildTrampoline(g_addr.fnCogFreezePlayer, 5);
+            g_trampolineUnfreezePlayer = BuildTrampoline(g_addr.fnCogUnfreezePlayer, 5);
+            if (g_trampolineFreezePlayer && g_trampolineUnfreezePlayer) {
+                okFreeze = WriteJump5(g_addr.fnCogFreezePlayer,   (uintptr_t)&Hook_dwCog_FreezePlayer) &&
+                           WriteJump5(g_addr.fnCogUnfreezePlayer, (uintptr_t)&Hook_dwCog_UnfreezePlayer);
+            }
+        }
+
+        DWHD_Log("Sith gameplay hooks installed: mainTick=%d playerClose=%d timeTick=%d slope15Hz=%d coopV2(pup=%d trk=%d cog=%d frz=%d) (FixSlopes=%d)",
+                 (int)okTick, (int)okClose, (int)okTime, (int)okSlope, (int)okPuppet, (int)okTrack, (int)okCog, (int)okFreeze, (int)g_cfg.fixSlopes);
     } else {
         DWHD_Log("WARNING: Executable signature mismatch [%s] at 0x%08lX/0x%08lX! Skipping 3D hooks.",
                  g_addr.versionTag, (unsigned long)g_addr.rdCache_Flush, (unsigned long)g_addr.rdAdvanceFrame);

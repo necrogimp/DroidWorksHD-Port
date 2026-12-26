@@ -1,0 +1,1088 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define _WINSOCK_DEPRECATED_NO_WARNINGS
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include "dwhd_multiplayer.h"
+#include "dwhd_addrs.h"
+#include <math.h>
+#include <string.h>
+#include <stdio.h>
+#include <ctype.h>
+#include <algorithm>
+#include <vector>
+
+#pragma comment(lib, "ws2_32.lib")
+
+namespace DWHD {
+
+// =========================================================================
+// Exact Sith Engine Addresses (auto-selected for EN v1.0 & FR v1.01 via g_addr)
+// =========================================================================
+#ifndef DWHD_MP_HEADLESS_TEST
+#define ADDR_SITH_CUR_WORLD        (g_addr.sithWorld_pCurWorld)
+#define ADDR_SITH_LOCAL_PLAYER     (g_addr.sithPlayer_pLocal)
+#define ADDR_SITH_DELTA_SECONDS    (g_addr.sithTime_deltaSec)
+
+#define FN_THING_SPAWN_IN_SECTOR   (g_addr.fnSpawnInSector)
+#define FN_THING_LEAVE_SECTOR      (g_addr.fnLeaveSector)
+#define FN_THING_ENTER_SECTOR      (g_addr.fnEnterSector)
+#define FN_THING_SET_POS_AND_ROT   (g_addr.fnSetPosAndRot)
+#define FN_THING_DESTROY           (g_addr.fnDestroyThing)
+#define FN_CONSOLE_PRINT           (g_addr.fnConsolePrint)
+#endif
+
+static constexpr size_t SITH_THING_STRIDE   = 0x2B0;
+static constexpr size_t SITH_SECTOR_STRIDE  = 0x98;
+
+struct RdVec3 {
+    float x, y, z;
+};
+
+struct RdMat34 {
+    RdVec3 rvec;
+    RdVec3 lvec;
+    RdVec3 uvec;
+    RdVec3 scale;
+};
+
+// Direct field accessors for raw Sith structs (matching exact disassembly offsets)
+static inline uint32_t& ThingFlags(uint8_t* t)      { return *(uint32_t*)(t + 0x00); }
+static inline int32_t&  ThingIdx(uint8_t* t)        { return *(int32_t*)(t + 0x04); }
+static inline int32_t&  ThingType(uint8_t* t)       { return *(int32_t*)(t + 0x0C); }
+static inline int32_t&  ThingMoveType(uint8_t* t)   { return *(int32_t*)(t + 0x10); }
+static inline int32_t&  ThingControlType(uint8_t* t){ return *(int32_t*)(t + 0x14); }
+static inline uint32_t& ThingAttachFlags(uint8_t* t){ return *(uint32_t*)(t + 0x34); }
+static inline uint8_t*& ThingSector(uint8_t* t)     { return *(uint8_t**)(t + 0x5C); }
+static inline void*&    ThingCreateThing(uint8_t* t){ return *(void**)(t + 0x7C); }
+static inline RdMat34&  ThingLookMat(uint8_t* t)    { return *(RdMat34*)(t + 0x88); }
+static inline RdVec3&   ThingPos(uint8_t* t)        { return *(RdVec3*)(t + 0xB8); }
+static inline int32_t&  ThingRdType(uint8_t* t)     { return *(int32_t*)(t + 0xC4); }
+static inline uint32_t& ThingPhysFlags(uint8_t* t)  { return *(uint32_t*)(t + 0x1D0); }
+static inline RdVec3&   ThingVel(uint8_t* t)        { return *(RdVec3*)(t + 0x1D4); }
+static inline void*&    ThingClassCog(uint8_t* t)   { return *(void**)(t + 0x29C); }
+static inline void*&    ThingCaptureCog(uint8_t* t) { return *(void**)(t + 0x2A0); }
+
+static inline const char* WorldMapName(const uint8_t* w) { return (const char*)(w + 0x04); }
+static inline uint32_t    WorldNumSectors(const uint8_t* w) { return *(const uint32_t*)(w + 0x4C); }
+static inline uint8_t*    WorldSectors(const uint8_t* w)    { return *(uint8_t* const*)(w + 0x50); }
+static inline int32_t     WorldMaxThingIdx(const uint8_t* w){ return *(const int32_t*)(w + 0xC0); }
+static inline uint8_t*    WorldThings(const uint8_t* w)     { return *(uint8_t* const*)(w + 0xC4); }
+static inline int32_t     SectorId(const uint8_t* s)        { return *(const int32_t*)(s + 0x00); }
+
+// =========================================================================
+// Internal State
+// =========================================================================
+struct TrackedObjState {
+    float   pos[3];
+    float   lookMat[9];
+    int32_t sectorId;
+    bool    initialized;
+    DWORD   lastRemoteApplyMs;
+};
+
+static bool         g_wsaReady = false;
+static SOCKET       g_sock = INVALID_SOCKET;
+static MPMode       g_mode = MPMode::Off;
+static bool         g_hudEnabled = true;
+static uint32_t     g_txSeq = 0;
+
+static bool         g_hasPeerAddr = false;
+static sockaddr_in  g_peerAddr = {};
+static char         g_peerIPStr[32] = "";
+static char         g_peerName[24] = "Frere";
+
+static bool         g_connected = false;
+static DWORD        g_lastRxMs = 0;
+static DWORD        g_lastStateTxMs = 0;
+static DWORD        g_lastObjTxMs = 0;
+static DWORD        g_lastDiscoverTxMs = 0;
+static DWORD        g_lastEchoPeerTs = 0;
+static int          g_pingMs = 0;
+
+// Local mission tracking
+static uint8_t*     g_trackedWorld = nullptr;
+static uint8_t*     g_trackedLocalPlayer = nullptr;
+static char         g_localLevelName[32] = "";
+static uint32_t     g_localLevelHash = 0;
+static bool         g_localInMission = false;
+
+// Remote peer state & smooth interpolation
+static bool         g_remoteInMission = false;
+static char         g_remoteLevelName[32] = "";
+static uint32_t     g_remoteLevelHash = 0;
+static int32_t      g_remoteSectorId = -1;
+static float        g_remoteTargetPos[3] = {0, 0, 0};
+static float        g_remoteTargetMat[9] = {1,0,0, 0,1,0, 0,0,1};
+static float        g_remoteTargetVel[3] = {0, 0, 0};
+static float        g_remoteCurPos[3] = {0, 0, 0};
+static float        g_remoteCurMat[9] = {1,0,0, 0,1,0, 0,0,1};
+static bool         g_remotePoseValid = false;
+static DWORD        g_remotePoseRxMs = 0;
+
+// Spawned remote droid thing in current sithWorld (ALWAYS cleared on level unload!)
+static uint8_t*     g_remoteThing = nullptr;
+
+// Dynamic object tracking cache
+static std::vector<TrackedObjState> g_objCache;
+
+// Pending teleport request from F8
+static volatile LONG g_pendingTeleport = 0;
+
+// Toast message for HUD banner
+static char         g_toastMsg[96] = "";
+static DWORD        g_toastExpireMs = 0;
+
+// =========================================================================
+// Helpers
+// =========================================================================
+uint32_t MP_HashLevelName(const char* name) {
+    if (!name || !name[0]) return 0;
+    uint32_t h = 2166136261u;
+    for (const unsigned char* p = (const unsigned char*)name; *p; ++p) {
+        unsigned char c = (unsigned char)tolower(*p);
+        h ^= c;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void SetToast(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf_s(g_toastMsg, sizeof(g_toastMsg), _TRUNCATE, fmt, ap);
+    va_end(ap);
+    g_toastExpireMs = GetTickCount() + 5000;
+    DWHD_Log("MP: %s", g_toastMsg);
+}
+
+static void ConsoleNotify(const char* msg) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_localInMission || !msg || !msg[0]) return;
+    __try {
+        ((void(__cdecl*)(const char*))FN_CONSOLE_PRINT)(msg);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
+#else
+    (void)msg;
+#endif
+}
+
+static void Normalize3(float v[3]) {
+    float len = sqrtf(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+    if (len > 1e-5f) {
+        float inv = 1.0f / len;
+        v[0] *= inv; v[1] *= inv; v[2] *= inv;
+    }
+}
+
+static void Cross3(const float a[3], const float b[3], float out[3]) {
+    out[0] = a[1]*b[2] - a[2]*b[1];
+    out[1] = a[2]*b[0] - a[0]*b[2];
+    out[2] = a[0]*b[1] - a[1]*b[0];
+}
+
+// Orthonormalize 3x3 lookOrientation (rvec, lvec, uvec) after lerp
+static void OrthonormalizeMat3(float m[9]) {
+    // lvec (forward) = m[3..5], uvec (up) = m[6..8], rvec (right) = lvec x uvec
+    Normalize3(&m[3]);
+    Normalize3(&m[6]);
+    Cross3(&m[3], &m[6], &m[0]);
+    float rlen = sqrtf(m[0]*m[0] + m[1]*m[1] + m[2]*m[2]);
+    if (rlen < 1e-4f) {
+        m[0] = 1; m[1] = 0; m[2] = 0;
+        m[3] = 0; m[4] = 1; m[5] = 0;
+        m[6] = 0; m[7] = 0; m[8] = 1;
+        return;
+    }
+    Normalize3(&m[0]);
+    Cross3(&m[0], &m[3], &m[6]); // uvec = rvec x lvec? Check handedness: if r=l x u then u = r x l (Wait: (l x u) x l = u!)
+    // Actually standard right-hand: (l x u) x l = +u! Wait: in Sith engine rvec=X, lvec=Y(forward), uvec=Z(up) -> l x u = Y x Z = +X = rvec, and r x l = X x Y = +Z = uvec! Exact!
+    Normalize3(&m[6]);
+}
+
+static bool IsFinite3(const float v[3]) {
+    return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]) &&
+           fabsf(v[0]) < 10000.0f && fabsf(v[1]) < 10000.0f && fabsf(v[2]) < 10000.0f;
+}
+
+static float DistSq3(const float a[3], const float b[3]) {
+    float dx = a[0] - b[0];
+    float dy = a[1] - b[1];
+    float dz = a[2] - b[2];
+    return dx*dx + dy*dy + dz*dz;
+}
+
+static void CloseSocket() {
+    if (g_sock != INVALID_SOCKET) {
+        closesocket(g_sock);
+        g_sock = INVALID_SOCKET;
+    }
+}
+
+static void SendRawPacket(const void* data, int len, const sockaddr_in& to) {
+    if (g_sock == INVALID_SOCKET || !data || len <= 0) return;
+    sendto(g_sock, (const char*)data, len, 0, (const sockaddr*)&to, sizeof(to));
+}
+
+static void SendByePacket() {
+    if (!g_hasPeerAddr || g_sock == INVALID_SOCKET) return;
+    MPPacketHeader hdr = {};
+    hdr.magic = MP_MAGIC;
+    hdr.version = MP_PROTO_VER;
+    hdr.type = MP_PKT_BYE;
+    hdr.seq = ++g_txSeq;
+    hdr.timestampMs = GetTickCount();
+    SendRawPacket(&hdr, sizeof(hdr), g_peerAddr);
+}
+
+static bool EnsureWinsock() {
+    if (g_wsaReady) return true;
+    WSADATA wsa = {};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
+        g_wsaReady = true;
+        return true;
+    }
+    DWHD_Log("MP: WSAStartup failed (%d)", WSAGetLastError());
+    return false;
+}
+
+static bool OpenUdpSocket(bool bindPort, int port) {
+    CloseSocket();
+    if (!EnsureWinsock()) return false;
+
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) {
+        DWHD_Log("MP: socket() failed (%d)", WSAGetLastError());
+        return false;
+    }
+
+    // Non-blocking mode
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
+
+    // Enable LAN broadcast for zero-config auto-discovery
+    BOOL bcast = TRUE;
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char*)&bcast, sizeof(bcast));
+
+    BOOL reuse = TRUE;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&reuse, sizeof(reuse));
+
+    sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(bindPort ? (u_short)port : 0);
+
+    if (bind(s, (const sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR) {
+        DWHD_Log("MP: bind(port=%d) failed (%d)", bindPort ? port : 0, WSAGetLastError());
+        closesocket(s);
+        return false;
+    }
+
+    g_sock = s;
+    return true;
+}
+
+// =========================================================================
+// Safe Sith Engine Remote Droid Management
+// =========================================================================
+static void DestroyRemoteDroidSafe() {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_remoteThing) return;
+    uint8_t* world = *(uint8_t**)ADDR_SITH_CUR_WORLD;
+    if (world && world == g_trackedWorld) {
+        __try {
+            if (ThingType(g_remoteThing) != 0) {
+                ((void(__cdecl*)(void*))FN_THING_DESTROY)(g_remoteThing);
+            }
+        } __except(EXCEPTION_EXECUTE_HANDLER) {
+            DWHD_Log("MP: Exception while destroying remote droid (safely caught)");
+        }
+    }
+#endif
+    g_remoteThing = nullptr;
+    g_remotePoseValid = false;
+}
+
+static bool SpawnRemoteDroidSafe(uint8_t* world, uint8_t* localPlayer) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!world || !localPlayer) return false;
+    if (g_remoteThing) return true;
+
+    __try {
+        uint8_t* targetSector = ThingSector(localPlayer);
+        uint32_t numSectors = WorldNumSectors(world);
+        uint8_t* sectors = WorldSectors(world);
+        if (sectors && g_remoteSectorId >= 0 && (uint32_t)g_remoteSectorId < numSectors) {
+            targetSector = sectors + (size_t)g_remoteSectorId * SITH_SECTOR_STRIDE;
+        }
+        if (!targetSector) return false;
+
+        RdVec3 pos = { g_remoteTargetPos[0], g_remoteTargetPos[1], g_remoteTargetPos[2] };
+        if (!IsFinite3(g_remoteTargetPos)) {
+            pos = ThingPos(localPlayer);
+            pos.x += 0.6f;
+        }
+        RdMat34 rot = ThingLookMat(localPlayer);
+        if (g_remotePoseValid) {
+            memcpy(&rot.rvec, &g_remoteTargetMat[0], 9 * sizeof(float));
+            rot.scale = {0, 0, 0};
+        }
+
+        // CRITICAL SAFETY: temporarily detach localPlayer's class_cog / capture_cog / createThing
+        // so spawning a visual clone NEVER triggers player class-COG scripts or child spawns!
+        void* savedClassCog   = ThingClassCog(localPlayer);
+        void* savedCaptureCog = ThingCaptureCog(localPlayer);
+        void* savedCreate     = ThingCreateThing(localPlayer);
+        ThingClassCog(localPlayer)   = nullptr;
+        ThingCaptureCog(localPlayer) = nullptr;
+        ThingCreateThing(localPlayer)= nullptr;
+
+        typedef uint8_t* (__cdecl *PFN_Spawn)(void* tmpl, const RdVec3* pos, const RdMat34* rot, void* sector, void* prevThing);
+        uint8_t* spawned = ((PFN_Spawn)FN_THING_SPAWN_IN_SECTOR)(localPlayer, &pos, &rot, targetSector, nullptr);
+
+        // Immediately restore localPlayer's pointers!
+        ThingClassCog(localPlayer)   = savedClassCog;
+        ThingCaptureCog(localPlayer) = savedCaptureCog;
+        ThingCreateThing(localPlayer)= savedCreate;
+
+        if (!spawned) {
+            DWHD_Log("MP: sithThing_SpawnThingInSector returned NULL");
+            return false;
+        }
+
+        // Configure remote droid as pure network-driven visual actor
+        ThingFlags(spawned)       = (ThingFlags(spawned) | 0x100u) & ~0x20002u;
+        ThingType(spawned)        = 2; // SITH_THING_ACTOR (renders 3D droid model, never interferes with local player)
+        ThingMoveType(spawned)    = 0; // SITH_MT_NONE (driven smoothly by 60 FPS network interpolation)
+        ThingControlType(spawned) = 0; // No local AI or input
+        ThingAttachFlags(spawned) = 0;
+        ThingPhysFlags(spawned)   = 0;
+        ThingClassCog(spawned)    = nullptr;
+        ThingCaptureCog(spawned)  = nullptr;
+
+        g_remoteThing = spawned;
+        g_remoteCurPos[0] = pos.x; g_remoteCurPos[1] = pos.y; g_remoteCurPos[2] = pos.z;
+        memcpy(g_remoteCurMat, &rot.rvec, 9 * sizeof(float));
+
+        DWHD_Log("MP: Spawned brother's 3D droid! thing=0x%p idx=%d sector=%d",
+                 spawned, ThingIdx(spawned), SectorId(targetSector));
+        char msg[80];
+        _snprintf_s(msg, sizeof(msg), _TRUNCATE, "[CO-OP] %s a rejoint la mission!", g_peerName);
+        ConsoleNotify(msg);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        DWHD_Log("MP: Exception in SpawnRemoteDroidSafe (safely caught)");
+        g_remoteThing = nullptr;
+        return false;
+    }
+#else
+    (void)world; (void)localPlayer;
+    return false;
+#endif
+}
+
+static void UpdateRemoteDroidTransform(uint8_t* world, float dt) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_remoteThing || !world || !g_remotePoseValid) return;
+
+    __try {
+        if (ThingType(g_remoteThing) == 0 || (ThingFlags(g_remoteThing) & 2)) {
+            g_remoteThing = nullptr;
+            return;
+        }
+
+        // Extrapolate slightly using peer velocity (up to 80ms) for crisp responsiveness
+        DWORD ageMs = GetTickCount() - g_remotePoseRxMs;
+        float leadSec = (ageMs < 80) ? (ageMs * 0.001f) : 0.08f;
+        float goalPos[3] = {
+            g_remoteTargetPos[0] + g_remoteTargetVel[0] * leadSec,
+            g_remoteTargetPos[1] + g_remoteTargetVel[1] * leadSec,
+            g_remoteTargetPos[2] + g_remoteTargetVel[2] * leadSec
+        };
+
+        float dSq = DistSq3(g_remoteCurPos, goalPos);
+        if (dSq > 16.0f) {
+            // Large teleport jump -> snap immediately
+            memcpy(g_remoteCurPos, goalPos, sizeof(g_remoteCurPos));
+            memcpy(g_remoteCurMat, g_remoteTargetMat, sizeof(g_remoteCurMat));
+        } else {
+            float alpha = 1.0f - expf(-22.0f * std::max(0.004f, std::min(dt, 0.05f)));
+            for (int i = 0; i < 3; ++i) {
+                g_remoteCurPos[i] += (goalPos[i] - g_remoteCurPos[i]) * alpha;
+            }
+            for (int i = 0; i < 9; ++i) {
+                g_remoteCurMat[i] += (g_remoteTargetMat[i] - g_remoteCurMat[i]) * alpha;
+            }
+            OrthonormalizeMat3(g_remoteCurMat);
+        }
+
+        // Update sector if changed
+        uint32_t numSectors = WorldNumSectors(world);
+        uint8_t* sectors = WorldSectors(world);
+        if (sectors && g_remoteSectorId >= 0 && (uint32_t)g_remoteSectorId < numSectors) {
+            uint8_t* wantSector = sectors + (size_t)g_remoteSectorId * SITH_SECTOR_STRIDE;
+            if (ThingSector(g_remoteThing) != wantSector) {
+                if (ThingSector(g_remoteThing)) {
+                    ((void(__cdecl*)(void*))FN_THING_LEAVE_SECTOR)(g_remoteThing);
+                }
+                ((void(__cdecl*)(void*, void*, int, int))FN_THING_ENTER_SECTOR)(g_remoteThing, wantSector, 1, 0);
+            }
+        }
+
+        RdVec3 pos = { g_remoteCurPos[0], g_remoteCurPos[1], g_remoteCurPos[2] };
+        RdMat34 rot = {};
+        memcpy(&rot.rvec, g_remoteCurMat, 9 * sizeof(float));
+        ((void(__cdecl*)(void*, const RdVec3*, const RdMat34*))FN_THING_SET_POS_AND_ROT)(g_remoteThing, &pos, &rot);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        DWHD_Log("MP: Exception in UpdateRemoteDroidTransform (safely caught)");
+        g_remoteThing = nullptr;
+    }
+#else
+    (void)world; (void)dt;
+#endif
+}
+
+// =========================================================================
+// Dynamic World Object Sync (Crates, Blocks, Doors, Moving Platforms)
+// =========================================================================
+static bool IsSyncableDynamicThing(uint8_t* t, uint8_t* localPlayer) {
+    if (!t || t == localPlayer || t == g_remoteThing) return false;
+    int32_t type = ThingType(t);
+    if (type == 0) return false;
+    if (ThingFlags(t) & 2) return false; // deleted
+    int32_t mt = ThingMoveType(t);
+    // Sync physics objects (1: pushable crates/blocks) and path movers (2: doors/elevators/platforms)
+    return (mt == 1 || mt == 2);
+}
+
+static void BroadcastDynamicObjectsIfNeeded(uint8_t* world, uint8_t* localPlayer, DWORD now) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_cfg.mpSyncObjects || !g_connected || !g_hasPeerAddr) return;
+    if (!g_localInMission || !g_remoteInMission || g_localLevelHash != g_remoteLevelHash) return;
+    if ((now - g_lastObjTxMs) < 50) return; // 20 Hz
+    g_lastObjTxMs = now;
+
+    __try {
+        int32_t maxIdx = WorldMaxThingIdx(world);
+        uint8_t* things = WorldThings(world);
+        if (!things || maxIdx < 0 || maxIdx > 2048) return;
+
+        if ((int32_t)g_objCache.size() <= maxIdx) {
+            g_objCache.resize((size_t)maxIdx + 1);
+            for (auto& c : g_objCache) { memset(&c, 0, sizeof(c)); }
+        }
+
+        const float lp[3] = { ThingPos(localPlayer).x, ThingPos(localPlayer).y, ThingPos(localPlayer).z };
+        MPObjDeltaPacket pkt = {};
+        pkt.hdr.magic = MP_MAGIC;
+        pkt.hdr.version = MP_PROTO_VER;
+        pkt.hdr.type = MP_PKT_OBJ_DELTA;
+        pkt.hdr.seq = ++g_txSeq;
+        pkt.hdr.timestampMs = now;
+        pkt.hdr.echoTimestampMs = g_lastEchoPeerTs;
+        pkt.levelHash = g_localLevelHash;
+        pkt.count = 0;
+
+        for (int32_t i = 0; i <= maxIdx; ++i) {
+            uint8_t* t = things + (size_t)i * SITH_THING_STRIDE;
+            if (!IsSyncableDynamicThing(t, localPlayer)) continue;
+
+            TrackedObjState& cache = g_objCache[i];
+            // Don't re-broadcast an object we just received remotely within 150ms
+            if ((now - cache.lastRemoteApplyMs) < 150) continue;
+
+            RdVec3 pos = ThingPos(t);
+            RdMat34& lm = ThingLookMat(t);
+            uint8_t* sec = ThingSector(t);
+            int32_t sid = sec ? SectorId(sec) : -1;
+
+            float curPos[3] = { pos.x, pos.y, pos.z };
+            if (!cache.initialized) {
+                memcpy(cache.pos, curPos, sizeof(curPos));
+                memcpy(cache.lookMat, &lm.rvec, 9 * sizeof(float));
+                cache.sectorId = sid;
+                cache.initialized = true;
+                continue;
+            }
+
+            // Did this object move meaningfully?
+            float movedSq = DistSq3(curPos, cache.pos);
+            float rotDiff = fabsf(lm.lvec.x - cache.lookMat[3]) + fabsf(lm.lvec.y - cache.lookMat[4]) + fabsf(lm.lvec.z - cache.lookMat[5]);
+            if (movedSq < 0.0004f && rotDiff < 0.01f && sid == cache.sectorId) continue;
+
+            // Proximity authority: Host owns everything by default, EXCEPT when Client is clearly closer to a physics crate!
+            float dLocalSq = DistSq3(curPos, lp);
+            float dRemoteSq = g_remotePoseValid ? DistSq3(curPos, g_remoteTargetPos) : 99999.0f;
+            bool shouldSend = false;
+            if (g_mode == MPMode::Host) {
+                shouldSend = (ThingMoveType(t) == 2) || (dLocalSq <= dRemoteSq + 0.5f);
+            } else if (g_mode == MPMode::Client) {
+                shouldSend = (ThingMoveType(t) == 1) && (dLocalSq < dRemoteSq - 0.1f) && (dLocalSq < 16.0f);
+            }
+
+            memcpy(cache.pos, curPos, sizeof(curPos));
+            memcpy(cache.lookMat, &lm.rvec, 9 * sizeof(float));
+            cache.sectorId = sid;
+
+            if (shouldSend && pkt.count < MP_MAX_SYNC_OBJ) {
+                MPSyncObjEntry& e = pkt.entries[pkt.count++];
+                e.thingIdx = (int16_t)i;
+                e.sectorId = (int16_t)sid;
+                memcpy(e.pos, curPos, sizeof(curPos));
+                memcpy(e.lookMat, &lm.rvec, 9 * sizeof(float));
+                RdVec3 vel = ThingVel(t);
+                e.vel[0] = vel.x; e.vel[1] = vel.y; e.vel[2] = vel.z;
+            }
+        }
+
+        if (pkt.count > 0) {
+            int bytes = (int)(offsetof(MPObjDeltaPacket, entries) + pkt.count * sizeof(MPSyncObjEntry));
+            SendRawPacket(&pkt, bytes, g_peerAddr);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
+#else
+    (void)world; (void)localPlayer; (void)now;
+#endif
+}
+
+static void ApplyRemoteObjDelta(const MPObjDeltaPacket& pkt, DWORD now) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_cfg.mpSyncObjects || !g_localInMission) return;
+    if (pkt.levelHash != g_localLevelHash || pkt.count == 0 || pkt.count > MP_MAX_SYNC_OBJ) return;
+
+    uint8_t* world = *(uint8_t**)ADDR_SITH_CUR_WORLD;
+    uint8_t* localPlayer = *(uint8_t**)ADDR_SITH_LOCAL_PLAYER;
+    if (!world || world != g_trackedWorld || !localPlayer) return;
+
+    __try {
+        int32_t maxIdx = WorldMaxThingIdx(world);
+        uint8_t* things = WorldThings(world);
+        uint32_t numSectors = WorldNumSectors(world);
+        uint8_t* sectors = WorldSectors(world);
+        if (!things || maxIdx < 0) return;
+
+        if ((int32_t)g_objCache.size() <= maxIdx) {
+            g_objCache.resize((size_t)maxIdx + 1);
+            for (auto& c : g_objCache) { memset(&c, 0, sizeof(c)); }
+        }
+
+        for (uint8_t k = 0; k < pkt.count; ++k) {
+            const MPSyncObjEntry& e = pkt.entries[k];
+            if (e.thingIdx < 0 || e.thingIdx > maxIdx) continue;
+            if (!IsFinite3(e.pos)) continue;
+
+            uint8_t* t = things + (size_t)e.thingIdx * SITH_THING_STRIDE;
+            if (!IsSyncableDynamicThing(t, localPlayer)) continue;
+
+            if (sectors && e.sectorId >= 0 && (uint32_t)e.sectorId < numSectors) {
+                uint8_t* wantSec = sectors + (size_t)e.sectorId * SITH_SECTOR_STRIDE;
+                if (ThingSector(t) != wantSec) {
+                    if (ThingSector(t)) {
+                        ((void(__cdecl*)(void*))FN_THING_LEAVE_SECTOR)(t);
+                    }
+                    ((void(__cdecl*)(void*, void*, int, int))FN_THING_ENTER_SECTOR)(t, wantSec, 1, 0);
+                }
+            }
+
+            RdVec3 pos = { e.pos[0], e.pos[1], e.pos[2] };
+            RdMat34 rot = {};
+            memcpy(&rot.rvec, e.lookMat, 9 * sizeof(float));
+            ((void(__cdecl*)(void*, const RdVec3*, const RdMat34*))FN_THING_SET_POS_AND_ROT)(t, &pos, &rot);
+            if (ThingMoveType(t) == 1 && IsFinite3(e.vel)) {
+                ThingVel(t) = { e.vel[0], e.vel[1], e.vel[2] };
+            }
+
+            TrackedObjState& cache = g_objCache[e.thingIdx];
+            memcpy(cache.pos, e.pos, sizeof(e.pos));
+            memcpy(cache.lookMat, e.lookMat, 9 * sizeof(float));
+            cache.sectorId = e.sectorId;
+            cache.initialized = true;
+            cache.lastRemoteApplyMs = now;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
+#else
+    (void)pkt; (void)now;
+#endif
+}
+
+// =========================================================================
+// UDP Networking Poll (Works both in Menus and in 3D Missions!)
+// =========================================================================
+static void SetPeerAddress(const sockaddr_in& from) {
+    g_peerAddr = from;
+    g_hasPeerAddr = true;
+    const char* ip = inet_ntoa(from.sin_addr);
+    if (ip) strncpy_s(g_peerIPStr, ip, _TRUNCATE);
+}
+
+static void SendHelloPacket(MPPacketType type, const sockaddr_in& to, DWORD now) {
+    MPDiscoverPacket pkt = {};
+    pkt.hdr.magic = MP_MAGIC;
+    pkt.hdr.version = MP_PROTO_VER;
+    pkt.hdr.type = (uint8_t)type;
+    pkt.hdr.seq = ++g_txSeq;
+    pkt.hdr.timestampMs = now;
+    pkt.hdr.echoTimestampMs = g_lastEchoPeerTs;
+    strncpy_s(pkt.playerName, g_cfg.mpPlayerName, _TRUNCATE);
+    strncpy_s(pkt.levelName, g_localLevelName, _TRUNCATE);
+    SendRawPacket(&pkt, sizeof(pkt), to);
+}
+
+static void SendPlayerStatePacket(DWORD now) {
+    if (!g_hasPeerAddr || g_sock == INVALID_SOCKET) return;
+
+    MPPlayerStatePacket pkt = {};
+    pkt.hdr.magic = MP_MAGIC;
+    pkt.hdr.version = MP_PROTO_VER;
+    pkt.hdr.type = MP_PKT_PLAYER_STATE;
+    pkt.hdr.seq = ++g_txSeq;
+    pkt.hdr.timestampMs = now;
+    pkt.hdr.echoTimestampMs = g_lastEchoPeerTs;
+    pkt.levelHash = g_localLevelHash;
+    strncpy_s(pkt.levelName, g_localLevelName, _TRUNCATE);
+    strncpy_s(pkt.playerName, g_cfg.mpPlayerName, _TRUNCATE);
+    pkt.inMission = g_localInMission ? 1 : 0;
+    pkt.sectorId = -1;
+
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (g_localInMission && g_trackedLocalPlayer) {
+        __try {
+            RdVec3 pos = ThingPos(g_trackedLocalPlayer);
+            RdMat34& lm = ThingLookMat(g_trackedLocalPlayer);
+            RdVec3 vel = ThingVel(g_trackedLocalPlayer);
+            uint8_t* sec = ThingSector(g_trackedLocalPlayer);
+            pkt.pos[0] = pos.x; pkt.pos[1] = pos.y; pkt.pos[2] = pos.z;
+            memcpy(pkt.lookMat, &lm.rvec, 9 * sizeof(float));
+            pkt.vel[0] = vel.x; pkt.vel[1] = vel.y; pkt.vel[2] = vel.z;
+            pkt.sectorId = sec ? SectorId(sec) : -1;
+        } __except(EXCEPTION_EXECUTE_HANDLER) {
+            pkt.inMission = 0;
+        }
+    }
+#endif
+
+    SendRawPacket(&pkt, sizeof(pkt), g_peerAddr);
+}
+
+static void PumpIncomingPackets(DWORD now) {
+    if (g_sock == INVALID_SOCKET) return;
+
+    uint8_t buf[1400];
+    for (int iter = 0; iter < 64; ++iter) {
+        sockaddr_in from = {};
+        int fromLen = sizeof(from);
+        int n = recvfrom(g_sock, (char*)buf, sizeof(buf), 0, (sockaddr*)&from, &fromLen);
+        if (n <= 0) break;
+        if (n < (int)sizeof(MPPacketHeader)) continue;
+
+        const MPPacketHeader* hdr = (const MPPacketHeader*)buf;
+        if (hdr->magic != MP_MAGIC || hdr->version != MP_PROTO_VER) continue;
+
+        g_lastEchoPeerTs = hdr->timestampMs;
+        if (hdr->echoTimestampMs != 0 && now >= hdr->echoTimestampMs) {
+            DWORD rtt = now - hdr->echoTimestampMs;
+            if (rtt < 5000) {
+                g_pingMs = (g_pingMs == 0) ? (int)rtt : (g_pingMs * 3 + (int)rtt) / 4;
+            }
+        }
+
+        switch (hdr->type) {
+            case MP_PKT_DISCOVER: {
+                if (g_mode == MPMode::Host && n >= (int)sizeof(MPDiscoverPacket)) {
+                    const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
+                    if (dp->playerName[0]) strncpy_s(g_peerName, dp->playerName, _TRUNCATE);
+                    SendHelloPacket(MP_PKT_DISCOVER_ACK, from, now);
+                }
+                break;
+            }
+            case MP_PKT_DISCOVER_ACK: {
+                if (g_mode == MPMode::Client && n >= (int)sizeof(MPDiscoverPacket)) {
+                    const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
+                    SetPeerAddress(from);
+                    if (dp->playerName[0]) strncpy_s(g_peerName, dp->playerName, _TRUNCATE);
+                    SendHelloPacket(MP_PKT_HELLO, from, now);
+                    SetToast("Hote trouve sur le reseau (%s - %s)!", g_peerName, g_peerIPStr);
+                }
+                break;
+            }
+            case MP_PKT_HELLO: {
+                if (n >= (int)sizeof(MPDiscoverPacket)) {
+                    const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
+                    bool wasConnected = g_connected;
+                    SetPeerAddress(from);
+                    if (dp->playerName[0]) strncpy_s(g_peerName, dp->playerName, _TRUNCATE);
+                    g_connected = true;
+                    g_lastRxMs = now;
+                    SendHelloPacket(MP_PKT_HELLO_ACK, from, now);
+                    if (!wasConnected) {
+                        SetToast("%s est connecte (%s)!", g_peerName, g_peerIPStr);
+                    }
+                }
+                break;
+            }
+            case MP_PKT_HELLO_ACK: {
+                if (n >= (int)sizeof(MPDiscoverPacket)) {
+                    const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
+                    bool wasConnected = g_connected;
+                    SetPeerAddress(from);
+                    if (dp->playerName[0]) strncpy_s(g_peerName, dp->playerName, _TRUNCATE);
+                    g_connected = true;
+                    g_lastRxMs = now;
+                    if (!wasConnected) {
+                        SetToast("Connecte a %s (%s)!", g_peerName, g_peerIPStr);
+                    }
+                }
+                break;
+            }
+            case MP_PKT_PLAYER_STATE: {
+                if (n >= (int)sizeof(MPPlayerStatePacket)) {
+                    const MPPlayerStatePacket* ps = (const MPPlayerStatePacket*)buf;
+                    bool wasConnected = g_connected;
+                    if (g_mode == MPMode::Host || !g_hasPeerAddr) {
+                        SetPeerAddress(from);
+                    }
+                    g_connected = true;
+                    g_lastRxMs = now;
+                    if (ps->playerName[0]) strncpy_s(g_peerName, ps->playerName, _TRUNCATE);
+                    g_remoteInMission = (ps->inMission != 0);
+                    g_remoteLevelHash = ps->levelHash;
+                    strncpy_s(g_remoteLevelName, ps->levelName, _TRUNCATE);
+
+                    if (g_remoteInMission && IsFinite3(ps->pos)) {
+                        memcpy(g_remoteTargetPos, ps->pos, sizeof(g_remoteTargetPos));
+                        memcpy(g_remoteTargetMat, ps->lookMat, sizeof(g_remoteTargetMat));
+                        OrthonormalizeMat3(g_remoteTargetMat);
+                        if (IsFinite3(ps->vel)) {
+                            memcpy(g_remoteTargetVel, ps->vel, sizeof(g_remoteTargetVel));
+                        } else {
+                            g_remoteTargetVel[0] = g_remoteTargetVel[1] = g_remoteTargetVel[2] = 0.0f;
+                        }
+                        g_remoteSectorId = ps->sectorId;
+                        g_remotePoseRxMs = now;
+                        if (!g_remotePoseValid) {
+                            memcpy(g_remoteCurPos, g_remoteTargetPos, sizeof(g_remoteCurPos));
+                            memcpy(g_remoteCurMat, g_remoteTargetMat, sizeof(g_remoteCurMat));
+                            g_remotePoseValid = true;
+                        }
+                    }
+                    if (!wasConnected) {
+                        SetToast("Connecte a %s (%s)!", g_peerName, g_peerIPStr);
+                    }
+                }
+                break;
+            }
+            case MP_PKT_OBJ_DELTA: {
+                if (n >= (int)offsetof(MPObjDeltaPacket, entries)) {
+                    const MPObjDeltaPacket* op = (const MPObjDeltaPacket*)buf;
+                    g_lastRxMs = now;
+                    ApplyRemoteObjDelta(*op, now);
+                }
+                break;
+            }
+            case MP_PKT_BYE: {
+                if (g_connected) {
+                    SetToast("%s s'est deconnecte.", g_peerName);
+                    ConsoleNotify("[CO-OP] Votre coequipier s'est deconnecte.");
+                }
+                g_connected = false;
+                g_remoteInMission = false;
+                g_pingMs = 0;
+                DestroyRemoteDroidSafe();
+                break;
+            }
+        }
+    }
+}
+
+void MP_PollNetworkOnly() {
+    if (g_mode == MPMode::Off || g_sock == INVALID_SOCKET) return;
+    DWORD now = GetTickCount();
+
+    PumpIncomingPackets(now);
+
+    // Timeout check (4 seconds without packets)
+    if (g_connected && (now - g_lastRxMs) > 4000) {
+        g_connected = false;
+        g_remoteInMission = false;
+        g_pingMs = 0;
+        DestroyRemoteDroidSafe();
+        SetToast("Connexion perdue avec %s (reconnexion auto...)", g_peerName);
+    }
+
+    // Client discovery / connection keepalive
+    if (g_mode == MPMode::Client && !g_connected) {
+        if ((now - g_lastDiscoverTxMs) >= 500) {
+            g_lastDiscoverTxMs = now;
+            if (_stricmp(g_cfg.mpHostIP, "auto") == 0 || g_cfg.mpHostIP[0] == 0) {
+                // LAN broadcast auto-discovery!
+                sockaddr_in bcast = {};
+                bcast.sin_family = AF_INET;
+                bcast.sin_addr.s_addr = INADDR_BROADCAST;
+                bcast.sin_port = htons((u_short)g_cfg.mpPort);
+                SendHelloPacket(MP_PKT_DISCOVER, bcast, now);
+                // Also probe localhost (127.0.0.1) in case testing 2 instances on 1 PC!
+                bcast.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                SendHelloPacket(MP_PKT_DISCOVER, bcast, now);
+            } else if (g_hasPeerAddr) {
+                SendHelloPacket(MP_PKT_HELLO, g_peerAddr, now);
+            }
+        }
+    }
+
+    // Send state heartbeat (60 Hz in mission, 5 Hz in menus/workshop)
+    DWORD sendInterval = g_localInMission ? 16 : 200;
+    if (g_hasPeerAddr && (now - g_lastStateTxMs) >= sendInterval) {
+        g_lastStateTxMs = now;
+        SendPlayerStatePacket(now);
+    }
+}
+
+// =========================================================================
+// Main-Thread Sith Game Tick Integration
+// =========================================================================
+void MP_OnLevelUnload() {
+    // Called right BEFORE sithPlayer_Close frees level/player pointers -> ZERO dangling pointers!
+    g_remoteThing = nullptr;
+    g_trackedWorld = nullptr;
+    g_trackedLocalPlayer = nullptr;
+    g_localInMission = false;
+    g_localLevelName[0] = 0;
+    g_localLevelHash = 0;
+    g_objCache.clear();
+}
+
+void MP_OnGameTick() {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (g_mode == MPMode::Off) return;
+
+    uint8_t* world = *(uint8_t**)ADDR_SITH_CUR_WORLD;
+    uint8_t* localPlayer = *(uint8_t**)ADDR_SITH_LOCAL_PLAYER;
+
+    // Detect mission entry / change / exit cleanly
+    if (world != g_trackedWorld || localPlayer != g_trackedLocalPlayer) {
+        g_remoteThing = nullptr; // Old world's thing array is gone or changed
+        g_objCache.clear();
+        g_trackedWorld = world;
+        g_trackedLocalPlayer = localPlayer;
+        g_localInMission = (world != nullptr && localPlayer != nullptr);
+        g_localLevelName[0] = 0;
+        g_localLevelHash = 0;
+
+        if (g_localInMission) {
+            __try {
+                const char* rawName = WorldMapName(world);
+                if (rawName && rawName[0]) {
+                    strncpy_s(g_localLevelName, rawName, _TRUNCATE);
+                    g_localLevelHash = MP_HashLevelName(g_localLevelName);
+                    DWHD_Log("MP: Entered mission '%s' (hash=0x%08X)", g_localLevelName, g_localLevelHash);
+                }
+            } __except(EXCEPTION_EXECUTE_HANDLER) {
+                g_localInMission = false;
+            }
+        }
+    }
+
+    // Poll UDP receive/send
+    MP_PollNetworkOnly();
+
+    // Handle pending F8 teleport to brother
+    if (InterlockedExchange(&g_pendingTeleport, 0) != 0) {
+        if (g_localInMission && g_connected && g_remoteInMission &&
+            g_localLevelHash != 0 && g_localLevelHash == g_remoteLevelHash && g_remotePoseValid) {
+            __try {
+                uint32_t numSectors = WorldNumSectors(world);
+                uint8_t* sectors = WorldSectors(world);
+                if (sectors && g_remoteSectorId >= 0 && (uint32_t)g_remoteSectorId < numSectors) {
+                    uint8_t* destSec = sectors + (size_t)g_remoteSectorId * SITH_SECTOR_STRIDE;
+                    if (ThingSector(localPlayer) != destSec) {
+                        if (ThingSector(localPlayer)) {
+                            ((void(__cdecl*)(void*))FN_THING_LEAVE_SECTOR)(localPlayer);
+                        }
+                        ((void(__cdecl*)(void*, void*, int, int))FN_THING_ENTER_SECTOR)(localPlayer, destSec, 1, 0);
+                    }
+                }
+                // Place 0.45 units behind brother's forward vector so droids don't overlap!
+                RdVec3 tpPos = {
+                    g_remoteTargetPos[0] - g_remoteTargetMat[3] * 0.45f,
+                    g_remoteTargetPos[1] - g_remoteTargetMat[4] * 0.45f,
+                    g_remoteTargetPos[2] + 0.05f
+                };
+                RdMat34 rot = ThingLookMat(localPlayer);
+                ((void(__cdecl*)(void*, const RdVec3*, const RdMat34*))FN_THING_SET_POS_AND_ROT)(localPlayer, &tpPos, &rot);
+                ThingVel(localPlayer) = { 0.0f, 0.0f, 0.0f };
+                SetToast("Teleporte pres de %s!", g_peerName);
+                ConsoleNotify("[CO-OP] Teleporte vers votre coequipier!");
+            } __except(EXCEPTION_EXECUTE_HANDLER) {
+                DWHD_Log("MP: Exception during teleport (safely caught)");
+            }
+        } else {
+            SetToast("Teleport impossible: les 2 joueurs doivent etre dans la meme mission.");
+        }
+    }
+
+    // Spawn or update brother's 3D droid when both peers are in the same mission!
+    bool sameMission = g_connected && g_localInMission && g_remoteInMission &&
+                       g_localLevelHash != 0 && g_localLevelHash == g_remoteLevelHash;
+
+    if (sameMission) {
+        if (!g_remoteThing && g_remotePoseValid) {
+            SpawnRemoteDroidSafe(world, localPlayer);
+        }
+        if (g_remoteThing) {
+            float dt = *(float*)ADDR_SITH_DELTA_SECONDS;
+            if (!isfinite(dt) || dt <= 0.0f || dt > 0.1f) dt = 0.01667f;
+            UpdateRemoteDroidTransform(world, dt);
+        }
+        BroadcastDynamicObjectsIfNeeded(world, localPlayer, GetTickCount());
+    } else {
+        if (g_remoteThing) {
+            DestroyRemoteDroidSafe();
+        }
+    }
+#endif
+}
+
+// =========================================================================
+// Public Mode Controls & Hotkeys (F5 / F6 / F8 / F9)
+// =========================================================================
+static void StopMultiplayer(bool showToast) {
+    if (g_mode != MPMode::Off) {
+        SendByePacket();
+    }
+    DestroyRemoteDroidSafe();
+    CloseSocket();
+    g_mode = MPMode::Off;
+    g_connected = false;
+    g_hasPeerAddr = false;
+    g_remoteInMission = false;
+    g_remotePoseValid = false;
+    g_pingMs = 0;
+    g_peerIPStr[0] = 0;
+    if (showToast) {
+        SetToast("Mode Multijoueur desactive (Solo).");
+    }
+}
+
+static bool StartHost() {
+    StopMultiplayer(false);
+    if (!OpenUdpSocket(true, g_cfg.mpPort)) {
+        SetToast("Erreur: impossible d'ouvrir le port UDP %d!", g_cfg.mpPort);
+        return false;
+    }
+    g_mode = MPMode::Host;
+    g_hudEnabled = true;
+    SetToast("Hebergement CO-OP actif (UDP %d) - En attente de votre frere...", g_cfg.mpPort);
+    return true;
+}
+
+static bool StartClient() {
+    StopMultiplayer(false);
+    if (!OpenUdpSocket(false, 0)) {
+        SetToast("Erreur: impossible de creer la socket UDP!");
+        return false;
+    }
+    g_mode = MPMode::Client;
+    g_hudEnabled = true;
+    g_lastDiscoverTxMs = 0;
+
+    if (_stricmp(g_cfg.mpHostIP, "auto") != 0 && g_cfg.mpHostIP[0] != 0) {
+        unsigned long ip = inet_addr(g_cfg.mpHostIP);
+        if (ip == INADDR_NONE) {
+            hostent* he = gethostbyname(g_cfg.mpHostIP);
+            if (he && he->h_addr_list[0]) {
+                ip = *(unsigned long*)he->h_addr_list[0];
+            }
+        }
+        if (ip != INADDR_NONE) {
+            sockaddr_in addr = {};
+            addr.sin_family = AF_INET;
+            addr.sin_addr.s_addr = ip;
+            addr.sin_port = htons((u_short)g_cfg.mpPort);
+            SetPeerAddress(addr);
+            SendHelloPacket(MP_PKT_HELLO, g_peerAddr, GetTickCount());
+            SetToast("Connexion CO-OP vers %s:%d...", g_peerIPStr, g_cfg.mpPort);
+            return true;
+        }
+    }
+
+    SetToast("Recherche automatique de l'hote sur le reseau local (LAN)...");
+    return true;
+}
+
+void MP_Init() {
+    g_hudEnabled = g_cfg.mpShowHud;
+    if (_stricmp(g_cfg.mpMode, "host") == 0) {
+        StartHost();
+    } else if (_stricmp(g_cfg.mpMode, "join") == 0 || _stricmp(g_cfg.mpMode, "client") == 0) {
+        StartClient();
+    }
+}
+
+void MP_Shutdown() {
+    StopMultiplayer(false);
+    if (g_wsaReady) {
+        WSACleanup();
+        g_wsaReady = false;
+    }
+}
+
+void MP_ToggleHost() {
+    if (g_mode == MPMode::Host) {
+        StopMultiplayer(true);
+    } else {
+        StartHost();
+    }
+}
+
+void MP_ToggleJoin() {
+    if (g_mode == MPMode::Client) {
+        StopMultiplayer(true);
+    } else {
+        StartClient();
+    }
+}
+
+void MP_TeleportToPeer() {
+    if (g_mode == MPMode::Off) {
+        SetToast("Activez d'abord le Co-op (F5 Heberger ou F6 Rejoindre).");
+        return;
+    }
+    InterlockedExchange(&g_pendingTeleport, 1);
+}
+
+void MP_ToggleHud() {
+    g_hudEnabled = !g_hudEnabled;
+    SetToast(g_hudEnabled ? "HUD Multijoueur affiche (F9)." : "HUD Multijoueur masque (F9).");
+}
+
+void MP_GetHudSnapshot(MPHudSnapshot& out) {
+    memset(&out, 0, sizeof(out));
+    DWORD now = GetTickCount();
+    bool hasToast = (g_toastMsg[0] != 0 && now < g_toastExpireMs);
+
+    out.mode = g_mode;
+    out.visible = (g_mode != MPMode::Off && g_hudEnabled) || hasToast;
+    out.connected = g_connected;
+    out.localInMission = g_localInMission;
+    out.remoteInMission = g_remoteInMission;
+    out.sameLevel = (g_localLevelHash != 0 && g_localLevelHash == g_remoteLevelHash);
+    out.pingMs = g_pingMs;
+    out.port = g_cfg.mpPort;
+    strncpy_s(out.peerName, g_peerName, _TRUNCATE);
+    strncpy_s(out.peerIP, g_peerIPStr, _TRUNCATE);
+    strncpy_s(out.localLevel, g_localLevelName, _TRUNCATE);
+    strncpy_s(out.remoteLevel, g_remoteLevelName, _TRUNCATE);
+    if (hasToast) {
+        strncpy_s(out.toastMsg, g_toastMsg, _TRUNCATE);
+        out.toastExpireMs = g_toastExpireMs;
+    }
+}
+
+} // namespace DWHD

@@ -1,0 +1,28 @@
+# Build outputs & binaries
+build/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.dll
+*.exe
+
+# Logs & captures
+*.log
+*.bmp
+*.png
+_capture.txt
+
+# Game data (copyrighted assets never committed)
+*.gob
+*.san
+*.wav
+*.bin
+*.cue
+*.iso
+*.zip
+Lang/
+Music/
+Movie/
+Player/

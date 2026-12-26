@@ -1,0 +1,82 @@
+#pragma once
+#include <stdint.h>
+
+namespace DWHD {
+
+struct EngineAddrs {
+    const char* versionTag;
+    uint32_t    peTimestamp;
+
+    // 3D renderer functions
+    uintptr_t rdAdvanceFrame;
+    uintptr_t rdFinishFrame;
+    uintptr_t rdResetCache;
+    uintptr_t rdClearZbuf;
+    uintptr_t rdCache_Reset;
+    uintptr_t rdCache_Flush;
+    uintptr_t rdPostFinish;
+    uintptr_t stdDisplay_D3DSkip;
+
+    // 3D renderer globals
+    uintptr_t rdFrameCount;
+    uintptr_t rdCurCamera;
+    uintptr_t rdTotalFaces;
+    uintptr_t rdNumFaces;
+    uintptr_t rdProcFaces;
+    uintptr_t rdMaxLight;
+    uintptr_t rdMaxGeo;
+    uintptr_t rdMaxTex;
+    uintptr_t rdRenderOpts;
+    uintptr_t vbufBack;
+    uintptr_t vbufPrimary;
+
+    // Sith engine gameplay, time & multiplayer
+    uintptr_t sithTime_Tick;
+    uintptr_t sithMain_Tick;
+    uintptr_t sithPlayer_Close;
+    uintptr_t sithTime_deltaMs;
+    uintptr_t sithTime_deltaSec;
+    uintptr_t sithTime_invDelta;
+    uintptr_t sithWorld_pCurWorld;
+    uintptr_t sithPlayer_pLocal;
+
+    uintptr_t fnSpawnInSector;
+    uintptr_t fnLeaveSector;
+    uintptr_t fnEnterSector;
+    uintptr_t fnSetPosAndRot;
+    uintptr_t fnDestroyThing;
+    uintptr_t fnConsolePrint;
+};
+
+static constexpr EngineAddrs ADDRS_EN_V10 = {
+    "EN-1.0 (1998-07)", 0x35ABFA8Eu,
+    0x0047EBD0, 0x0047EBF0, 0x0047EC00, 0x0047F560,
+    0x004834C0, 0x004835B0, 0x0045C3C0, 0x004FD2B3,
+    0x005542C0, 0x005542CC, 0x005B7200, 0x006A2010,
+    0x006A2020, 0x006AF870, 0x006AF878, 0x006AF8BC,
+    0x006AF8C0, 0x006B5A40, 0x006B17C0,
+    0x00449E70, 0x00458780, 0x00467F30,
+    0x00541D3C, 0x00541D40, 0x00541D44,
+    0x005426A8, 0x0054CBDC,
+    0x00461900, 0x00461330, 0x004613E0, 0x00461730,
+    0x00460E20, 0x004580D0
+};
+
+static constexpr EngineAddrs ADDRS_FR_V101 = {
+    "FR-1.01 (1999-04)", 0x370D31E4u,
+    0x0047E9A0, 0x0047E9C0, 0x0047E9D0, 0x0047F330,
+    0x00483280, 0x00483370, 0x00456B90, 0x004FD073,
+    0x00554360, 0x0055436C, 0x005B72A0, 0x006A20B0,
+    0x006A20C0, 0x006AF910, 0x006AF918, 0x006AF95C,
+    0x006AF960, 0x006B5AE0, 0x006B1860,
+    0x00449C60, 0x00458560, 0x00467D00,
+    0x00541DDC, 0x00541DE0, 0x00541DE4,
+    0x00542748, 0x0054CC7C,
+    0x004616D0, 0x00461100, 0x004611B0, 0x00461500,
+    0x00460BF0, 0x00457EB0
+};
+
+extern EngineAddrs g_addr;
+extern bool        g_isFrenchExe;
+
+} // namespace DWHD

@@ -9,6 +9,7 @@
 #include <ws2tcpip.h>
 #include "dwhd_multiplayer.h"
 #include "dwhd_addrs.h"
+#include "dwhd_hooks.h"
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
@@ -38,6 +39,7 @@ namespace DWHD {
 
 static constexpr size_t SITH_THING_STRIDE   = 0x2B0;
 static constexpr size_t SITH_SECTOR_STRIDE  = 0x98;
+static constexpr size_t SITH_COG_STRIDE     = 0x14C4; // 5316 bytes (verified via sithCogExec_PopCog)
 
 struct RdVec3 {
     float x, y, z;
@@ -62,7 +64,11 @@ static inline void*&    ThingCreateThing(uint8_t* t){ return *(void**)(t + 0x7C)
 static inline RdMat34&  ThingLookMat(uint8_t* t)    { return *(RdMat34*)(t + 0x88); }
 static inline RdVec3&   ThingPos(uint8_t* t)        { return *(RdVec3*)(t + 0xB8); }
 static inline int32_t&  ThingRdType(uint8_t* t)     { return *(int32_t*)(t + 0xC4); }
+static inline void*&    ThingRdPuppet(uint8_t* t)   { return *(void**)(t + 0xD8); }
+static inline void*&    ThingAnimClass(uint8_t* t)  { return *(void**)(t + 0x128); }
+static inline uint8_t*& ThingSithPuppet(uint8_t* t) { return *(uint8_t**)(t + 0x12C); }
 static inline uint32_t& ThingPhysFlags(uint8_t* t)  { return *(uint32_t*)(t + 0x1D0); }
+static inline uint32_t& ThingTrackFrames(uint8_t* t){ return *(uint32_t*)(t + 0x1D4); }
 static inline RdVec3&   ThingVel(uint8_t* t)        { return *(RdVec3*)(t + 0x1D4); }
 static inline void*&    ThingClassCog(uint8_t* t)   { return *(void**)(t + 0x29C); }
 static inline void*&    ThingCaptureCog(uint8_t* t) { return *(void**)(t + 0x2A0); }
@@ -72,6 +78,9 @@ static inline uint32_t    WorldNumSectors(const uint8_t* w) { return *(const uin
 static inline uint8_t*    WorldSectors(const uint8_t* w)    { return *(uint8_t* const*)(w + 0x50); }
 static inline int32_t     WorldMaxThingIdx(const uint8_t* w){ return *(const int32_t*)(w + 0xC0); }
 static inline uint8_t*    WorldThings(const uint8_t* w)     { return *(uint8_t* const*)(w + 0xC4); }
+static inline uint32_t    WorldNumCogs(const uint8_t* w)    { return *(const uint32_t*)(w + 0x150); }
+static inline uint8_t*    WorldCogs(const uint8_t* w)       { return *(uint8_t* const*)(w + 0x158); }
+static inline int32_t     CogIdx(const uint8_t* c)          { return *(const int32_t*)(c + 0x08); }
 static inline int32_t     SectorId(const uint8_t* s)        { return *(const int32_t*)(s + 0x00); }
 
 // =========================================================================
@@ -126,6 +135,41 @@ static DWORD        g_remotePoseRxMs = 0;
 
 // Spawned remote droid thing in current sithWorld (ALWAYS cleared on level unload!)
 static uint8_t*     g_remoteThing = nullptr;
+
+// Co-op v2 state: puppet animations, smooth MoveToFrame doors, COG events
+static uint8_t      g_localAnimMajor = 0;
+static uint8_t      g_localAnimSub = 0;
+static uint16_t     g_localAnimSeq = 0;
+static uint8_t      g_remoteAnimMajor = 0;
+static uint8_t      g_remoteAnimSub = 0;
+static uint16_t     g_remoteAnimSeq = 0;
+static uint16_t     g_remoteAppliedAnimSeq = 0;
+static int16_t      g_remotePeerLocalThingIdx = -1;
+static uint32_t     g_doorMovesRx = 0;
+static uint32_t     g_cogEventsRx = 0;
+static bool         g_applyingRemoteDoor = false;
+static bool         g_applyingRemoteCog = false;
+
+struct DedupKey {
+    int32_t a, b, c;
+    DWORD   ms;
+};
+static DedupKey     g_recentDoors[16] = {};
+static int          g_recentDoorCursor = 0;
+static DedupKey     g_recentCogs[16] = {};
+static int          g_recentCogCursor = 0;
+
+static bool IsRecentDuplicate(DedupKey* ring, int& cursor, int32_t a, int32_t b, int32_t c, DWORD now, DWORD windowMs) {
+    for (int i = 0; i < 16; ++i) {
+        if (ring[i].ms != 0 && (now - ring[i].ms) < windowMs &&
+            ring[i].a == a && ring[i].b == b && ring[i].c == c) {
+            return true;
+        }
+    }
+    ring[cursor] = { a, b, c, now };
+    cursor = (cursor + 1) & 15;
+    return false;
+}
 
 // Dynamic object tracking cache
 static std::vector<TrackedObjState> g_objCache;
@@ -438,6 +482,15 @@ static void UpdateRemoteDroidTransform(uint8_t* world, float dt) {
         RdMat34 rot = {};
         memcpy(&rot.rvec, g_remoteCurMat, 9 * sizeof(float));
         ((void(__cdecl*)(void*, const RdVec3*, const RdMat34*))FN_THING_SET_POS_AND_ROT)(g_remoteThing, &pos, &rot);
+
+        // Co-op v2: replay remote droid's puppet animations (walking legs, spinning wheels, tools!)
+        if (g_remoteAnimSeq != g_remoteAppliedAnimSeq && g_remoteAnimSub < 24) {
+            g_remoteAppliedAnimSeq = g_remoteAnimSeq;
+            if (ThingAnimClass(g_remoteThing) && ThingRdPuppet(g_remoteThing) && ThingSithPuppet(g_remoteThing)) {
+                *(int32_t*)(ThingSithPuppet(g_remoteThing) + 0x08) = (int32_t)g_remoteAnimMajor;
+                CallOrig_PuppetPlayMode(g_remoteThing, (int)g_remoteAnimSub, 0);
+            }
+        }
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         DWHD_Log("MP: Exception in UpdateRemoteDroidTransform (safely caught)");
         g_remoteThing = nullptr;
@@ -612,6 +665,176 @@ static void ApplyRemoteObjDelta(const MPObjDeltaPacket& pkt, DWORD now) {
 #endif
 }
 
+static void ApplyRemoteDoorMove(const MPDoorMovePacket& pkt, DWORD now) {
+    g_doorMovesRx++;
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_cfg.mpSyncObjects || !g_localInMission) return;
+    if (pkt.levelHash != g_localLevelHash) return;
+    if (!isfinite(pkt.speed) || pkt.speed <= 0.0f || pkt.speed > 200.0f) return;
+
+    uint8_t* world = *(uint8_t**)ADDR_SITH_CUR_WORLD;
+    if (!world || world != g_trackedWorld) return;
+
+    __try {
+        int32_t maxIdx = WorldMaxThingIdx(world);
+        uint8_t* things = WorldThings(world);
+        if (!things || pkt.thingIdx < 0 || pkt.thingIdx > maxIdx) return;
+
+        uint8_t* t = things + (size_t)pkt.thingIdx * SITH_THING_STRIDE;
+        if (ThingType(t) == 0 || (ThingFlags(t) & 2) || ThingMoveType(t) != 2) return;
+        if (pkt.goalFrame < 0 || (uint32_t)pkt.goalFrame >= ThingTrackFrames(t)) return;
+
+        // Suppress echo back to peer
+        IsRecentDuplicate(g_recentDoors, g_recentDoorCursor, pkt.thingIdx, pkt.goalFrame, 0, now, 120);
+        g_applyingRemoteDoor = true;
+        CallOrig_TrackMoveToFrame(t, pkt.goalFrame, pkt.speed);
+        g_applyingRemoteDoor = false;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        g_applyingRemoteDoor = false;
+    }
+#else
+    (void)pkt; (void)now;
+#endif
+}
+
+static void ApplyRemoteCogEvent(const MPCogEventPacket& pkt, DWORD now) {
+    g_cogEventsRx++;
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (!g_cfg.mpSyncObjects || !g_localInMission) return;
+    if (pkt.levelHash != g_localLevelHash) return;
+    if (pkt.cogIdx < 0 || (pkt.cogIdx & 0x8000)) return; // mission-world COGs only
+
+    uint8_t* world = *(uint8_t**)ADDR_SITH_CUR_WORLD;
+    if (!world || world != g_trackedWorld) return;
+
+    __try {
+        uint32_t numCogs = WorldNumCogs(world);
+        uint8_t* cogs = WorldCogs(world);
+        if (!cogs || (uint32_t)pkt.cogIdx >= numCogs) return;
+
+        uint8_t* cog = cogs + (size_t)pkt.cogIdx * SITH_COG_STRIDE;
+        int32_t srcIdx = pkt.sourceIdx;
+        // Remap remote peer's local player thing index to their spawned remote droid (or local player)
+        if (pkt.sourceType == 3 && srcIdx == g_remotePeerLocalThingIdx) {
+            if (g_remoteThing) {
+                srcIdx = ThingIdx(g_remoteThing);
+            } else if (g_trackedLocalPlayer) {
+                srcIdx = ThingIdx(g_trackedLocalPlayer);
+            }
+        }
+
+        IsRecentDuplicate(g_recentCogs, g_recentCogCursor, pkt.cogIdx, pkt.msgId, pkt.senderIdx, now, 120);
+        g_applyingRemoteCog = true;
+        CallOrig_CogSendMessageEx(cog, pkt.msgId, pkt.senderType, pkt.senderIdx,
+                                  pkt.sourceType, srcIdx, pkt.linkId,
+                                  pkt.params[0], pkt.params[1], pkt.params[2], pkt.params[3]);
+        g_applyingRemoteCog = false;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        g_applyingRemoteCog = false;
+    }
+#else
+    (void)pkt; (void)now;
+#endif
+}
+
+void MP_OnLocalPuppetPlayMode(void* thing, int subMode) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (g_mode == MPMode::Off || !g_localInMission || !thing || thing != g_trackedLocalPlayer) return;
+    if (subMode < 0 || subMode >= 24) return;
+    __try {
+        uint8_t* t = (uint8_t*)thing;
+        uint8_t major = 0;
+        if (ThingSithPuppet(t)) {
+            int32_t m = *(int32_t*)(ThingSithPuppet(t) + 0x08);
+            if (m >= 0 && m < 16) major = (uint8_t)m;
+        }
+        if (major != g_localAnimMajor || (uint8_t)subMode != g_localAnimSub) {
+            g_localAnimMajor = major;
+            g_localAnimSub = (uint8_t)subMode;
+            g_localAnimSeq++;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
+#else
+    (void)thing; (void)subMode;
+#endif
+}
+
+void MP_OnLocalDoorMove(void* thing, int goalFrame, float speed) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (g_applyingRemoteDoor || !g_cfg.mpSyncObjects || !g_connected || !g_hasPeerAddr) return;
+    if (!g_localInMission || !g_remoteInMission || g_localLevelHash != g_remoteLevelHash || !thing) return;
+    __try {
+        uint8_t* t = (uint8_t*)thing;
+        if (ThingMoveType(t) != 2) return;
+        int32_t tidx = ThingIdx(t);
+        DWORD now = GetTickCount();
+        if (IsRecentDuplicate(g_recentDoors, g_recentDoorCursor, tidx, goalFrame, 0, now, 80)) return;
+
+        MPDoorMovePacket pkt = {};
+        pkt.hdr.magic = MP_MAGIC;
+        pkt.hdr.version = MP_PROTO_VER;
+        pkt.hdr.type = MP_PKT_DOOR_MOVE;
+        pkt.hdr.seq = ++g_txSeq;
+        pkt.hdr.timestampMs = now;
+        pkt.hdr.echoTimestampMs = g_lastEchoPeerTs;
+        pkt.levelHash = g_localLevelHash;
+        pkt.thingIdx = tidx;
+        pkt.goalFrame = goalFrame;
+        pkt.speed = speed;
+        SendRawPacket(&pkt, sizeof(pkt), g_peerAddr);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
+#else
+    (void)thing; (void)goalFrame; (void)speed;
+#endif
+}
+
+static bool IsSyncableCogMsg(int msgId) {
+    // Sync interactive switches/doors (ACTIVATED=1), hit targets (DAMAGED=4), and mission puzzle USER0..7 (25..32)
+    return (msgId == 1 || msgId == 4 || (msgId >= 25 && msgId <= 32));
+}
+
+void MP_OnLocalCogMessage(void* cog, int msgId, int senderType, int senderIdx,
+                          int sourceType, int sourceIdx, int linkId,
+                          float p0, float p1, float p2, float p3) {
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (g_applyingRemoteCog || !g_cfg.mpSyncObjects || !g_connected || !g_hasPeerAddr) return;
+    if (!g_localInMission || !g_remoteInMission || g_localLevelHash != g_remoteLevelHash || !cog) return;
+    if (!IsSyncableCogMsg(msgId)) return;
+
+    __try {
+        int32_t cidx = CogIdx((const uint8_t*)cog);
+        if (cidx < 0 || (cidx & 0x8000)) return; // only mission-world COGs
+        DWORD now = GetTickCount();
+        if (IsRecentDuplicate(g_recentCogs, g_recentCogCursor, cidx, msgId, senderIdx, now, 80)) return;
+
+        MPCogEventPacket pkt = {};
+        pkt.hdr.magic = MP_MAGIC;
+        pkt.hdr.version = MP_PROTO_VER;
+        pkt.hdr.type = MP_PKT_COG_EVENT;
+        pkt.hdr.seq = ++g_txSeq;
+        pkt.hdr.timestampMs = now;
+        pkt.hdr.echoTimestampMs = g_lastEchoPeerTs;
+        pkt.levelHash = g_localLevelHash;
+        pkt.cogIdx = cidx;
+        pkt.msgId = msgId;
+        pkt.senderType = senderType;
+        pkt.senderIdx = senderIdx;
+        pkt.sourceType = sourceType;
+        pkt.sourceIdx = sourceIdx;
+        pkt.linkId = linkId;
+        pkt.params[0] = p0; pkt.params[1] = p1; pkt.params[2] = p2; pkt.params[3] = p3;
+        SendRawPacket(&pkt, sizeof(pkt), g_peerAddr);
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
+#else
+    (void)cog; (void)msgId; (void)senderType; (void)senderIdx;
+    (void)sourceType; (void)sourceIdx; (void)linkId;
+    (void)p0; (void)p1; (void)p2; (void)p3;
+#endif
+}
+
 // =========================================================================
 // UDP Networking Poll (Works both in Menus and in 3D Missions!)
 // =========================================================================
@@ -649,6 +872,10 @@ static void SendPlayerStatePacket(DWORD now) {
     strncpy_s(pkt.levelName, g_localLevelName, _TRUNCATE);
     strncpy_s(pkt.playerName, g_cfg.mpPlayerName, _TRUNCATE);
     pkt.inMission = g_localInMission ? 1 : 0;
+    pkt.animMajor = g_localAnimMajor;
+    pkt.animSub = g_localAnimSub;
+    pkt.animSeq = g_localAnimSeq;
+    pkt.localThingIdx = -1;
     pkt.sectorId = -1;
 
 #ifndef DWHD_MP_HEADLESS_TEST
@@ -658,6 +885,7 @@ static void SendPlayerStatePacket(DWORD now) {
             RdMat34& lm = ThingLookMat(g_trackedLocalPlayer);
             RdVec3 vel = ThingVel(g_trackedLocalPlayer);
             uint8_t* sec = ThingSector(g_trackedLocalPlayer);
+            pkt.localThingIdx = (int16_t)ThingIdx(g_trackedLocalPlayer);
             pkt.pos[0] = pos.x; pkt.pos[1] = pos.y; pkt.pos[2] = pos.z;
             memcpy(pkt.lookMat, &lm.rvec, 9 * sizeof(float));
             pkt.vel[0] = vel.x; pkt.vel[1] = vel.y; pkt.vel[2] = vel.z;
@@ -765,6 +993,10 @@ static void PumpIncomingPackets(DWORD now) {
                             g_remoteTargetVel[0] = g_remoteTargetVel[1] = g_remoteTargetVel[2] = 0.0f;
                         }
                         g_remoteSectorId = ps->sectorId;
+                        g_remoteAnimMajor = ps->animMajor;
+                        g_remoteAnimSub = ps->animSub;
+                        g_remoteAnimSeq = ps->animSeq;
+                        g_remotePeerLocalThingIdx = ps->localThingIdx;
                         g_remotePoseRxMs = now;
                         if (!g_remotePoseValid) {
                             memcpy(g_remoteCurPos, g_remoteTargetPos, sizeof(g_remoteCurPos));
@@ -783,6 +1015,22 @@ static void PumpIncomingPackets(DWORD now) {
                     const MPObjDeltaPacket* op = (const MPObjDeltaPacket*)buf;
                     g_lastRxMs = now;
                     ApplyRemoteObjDelta(*op, now);
+                }
+                break;
+            }
+            case MP_PKT_DOOR_MOVE: {
+                if (n >= (int)sizeof(MPDoorMovePacket)) {
+                    const MPDoorMovePacket* dm = (const MPDoorMovePacket*)buf;
+                    g_lastRxMs = now;
+                    ApplyRemoteDoorMove(*dm, now);
+                }
+                break;
+            }
+            case MP_PKT_COG_EVENT: {
+                if (n >= (int)sizeof(MPCogEventPacket)) {
+                    const MPCogEventPacket* ce = (const MPCogEventPacket*)buf;
+                    g_lastRxMs = now;
+                    ApplyRemoteCogEvent(*ce, now);
                 }
                 break;
             }
@@ -856,6 +1104,11 @@ void MP_OnLevelUnload() {
     g_localLevelName[0] = 0;
     g_localLevelHash = 0;
     g_objCache.clear();
+    g_localAnimMajor = 0;
+    g_localAnimSub = 0;
+    g_remoteAppliedAnimSeq = 0;
+    memset(g_recentDoors, 0, sizeof(g_recentDoors));
+    memset(g_recentCogs, 0, sizeof(g_recentCogs));
 }
 
 void MP_OnGameTick() {
@@ -1083,6 +1336,10 @@ void MP_GetHudSnapshot(MPHudSnapshot& out) {
         strncpy_s(out.toastMsg, g_toastMsg, _TRUNCATE);
         out.toastExpireMs = g_toastExpireMs;
     }
+    out.doorMovesRx = g_doorMovesRx;
+    out.cogEventsRx = g_cogEventsRx;
+    out.remoteAnimSeq = g_remoteAnimSeq;
+    out.remoteAnimSub = g_remoteAnimSub;
 }
 
 } // namespace DWHD

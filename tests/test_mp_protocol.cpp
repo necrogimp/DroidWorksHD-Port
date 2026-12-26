@@ -18,17 +18,20 @@ using namespace DWHD;
 int main() {
     printf("=== DroidWorks HD Co-op Multiplayer Headless Verification ===\n");
 
-    // 1. Struct layout & hash checks
-    printf("[1] Checking packed packet sizes & level hashing...\n");
+    // 1. Struct layout & hash checks (DWMP v2)
+    printf("[1] Checking packed packet sizes & level hashing (DWMP v%u)...\n", (unsigned)MP_PROTO_VER);
     assert(sizeof(MPPacketHeader) == 20);
     assert(sizeof(MPDiscoverPacket) == 68);
-    assert(sizeof(MPPlayerStatePacket) == 20 + 4 + 32 + 16 + 4 + 4 + 12 + 36 + 12);
+    assert(sizeof(MPPlayerStatePacket) == 20 + 4 + 32 + 16 + 8 + 4 + 12 + 36 + 12);
+    assert(sizeof(MPDoorMovePacket) == 20 + 4 + 4 + 4 + 4);
+    assert(sizeof(MPCogEventPacket) == 20 + 4 + 4 * 7 + 16);
     assert(sizeof(MPObjDeltaPacket) < 1200); // Fits safely inside standard 1500-byte Ethernet MTU!
     assert(MP_HashLevelName("tatooine.jkl") == MP_HashLevelName("TATOOINE.JKL"));
     assert(MP_HashLevelName("tatooine.jkl") != MP_HashLevelName("jawas.jkl"));
-    printf("    OK: Header=%u, Discover=%u, State=%u, ObjDelta=%u bytes (MTU-safe!)\n",
+    printf("    OK: Header=%u, Discover=%u, State=%u, Door=%u, Cog=%u, ObjDelta=%u bytes (MTU-safe!)\n",
            (unsigned)sizeof(MPPacketHeader), (unsigned)sizeof(MPDiscoverPacket),
-           (unsigned)sizeof(MPPlayerStatePacket), (unsigned)sizeof(MPObjDeltaPacket));
+           (unsigned)sizeof(MPPlayerStatePacket), (unsigned)sizeof(MPDoorMovePacket),
+           (unsigned)sizeof(MPCogEventPacket), (unsigned)sizeof(MPObjDeltaPacket));
 
     // 2. Start real dwhd_multiplayer in Host mode on an ephemeral test port (27965)
     g_cfg.debugLog = false;
@@ -111,6 +114,10 @@ int main() {
     strncpy_s(st.levelName, "mission01.jkl", _TRUNCATE);
     strncpy_s(st.playerName, "Frere", _TRUNCATE);
     st.inMission = 1;
+    st.animMajor = 0;
+    st.animSub = 3; // walk/roll animation mode
+    st.animSeq = 7;
+    st.localThingIdx = 12;
     st.sectorId = 4;
     st.pos[0] = 1.5f; st.pos[1] = -2.25f; st.pos[2] = 0.4f;
     st.lookMat[0] = 1; st.lookMat[4] = 1; st.lookMat[8] = 1;
@@ -122,7 +129,42 @@ int main() {
     assert(snap.remoteInMission);
     assert(strcmp(snap.remoteLevel, "mission01.jkl") == 0);
     assert(snap.pingMs >= 0 && snap.pingMs < 200);
-    printf("[5] Player State & RTT Ping OK: remoteLevel='%s', ping=%dms\n", snap.remoteLevel, snap.pingMs);
+    assert(snap.remoteAnimSeq == 7 && snap.remoteAnimSub == 3);
+    printf("[5] Player State, Puppet Anim & RTT Ping OK: remoteLevel='%s', animSub=%u(seq=%u), ping=%dms\n",
+           snap.remoteLevel, (unsigned)snap.remoteAnimSub, (unsigned)snap.remoteAnimSeq, snap.pingMs);
+
+    // 5b. Co-op v2: Door MoveToFrame & COG Switch Event delivery
+    MPDoorMovePacket dm = {};
+    dm.hdr.magic = MP_MAGIC;
+    dm.hdr.version = MP_PROTO_VER;
+    dm.hdr.type = MP_PKT_DOOR_MOVE;
+    dm.hdr.seq = 4;
+    dm.hdr.timestampMs = GetTickCount();
+    dm.levelHash = st.levelHash;
+    dm.thingIdx = 42;
+    dm.goalFrame = 1;
+    dm.speed = 2.5f;
+    sendto(cli, (const char*)&dm, sizeof(dm), 0, (const sockaddr*)&hostAddr, sizeof(hostAddr));
+
+    MPCogEventPacket ce = {};
+    ce.hdr.magic = MP_MAGIC;
+    ce.hdr.version = MP_PROTO_VER;
+    ce.hdr.type = MP_PKT_COG_EVENT;
+    ce.hdr.seq = 5;
+    ce.hdr.timestampMs = GetTickCount();
+    ce.levelHash = st.levelHash;
+    ce.cogIdx = 5;
+    ce.msgId = 1; // SITH_MESSAGE_ACTIVATED
+    ce.senderType = 3; ce.senderIdx = 42;
+    ce.sourceType = 3; ce.sourceIdx = 12;
+    sendto(cli, (const char*)&ce, sizeof(ce), 0, (const sockaddr*)&hostAddr, sizeof(hostAddr));
+
+    MP_PollNetworkOnly();
+    MP_GetHudSnapshot(snap);
+    assert(snap.doorMovesRx == 1);
+    assert(snap.cogEventsRx == 1);
+    printf("[5b] Co-op v2 Door MoveToFrame & COG Trigger Sync OK: doorsRx=%u, cogsRx=%u\n",
+           snap.doorMovesRx, snap.cogEventsRx);
 
     // 6. Client sends PKT_BYE -> Host cleanly disconnects
     MPPacketHeader bye = {};

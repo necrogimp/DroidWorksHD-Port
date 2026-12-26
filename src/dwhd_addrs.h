@@ -34,6 +34,7 @@ struct EngineAddrs {
     uintptr_t sithTime_Tick;
     uintptr_t sithMain_Tick;
     uintptr_t sithPlayer_Close;
+    uintptr_t sithPhysics_SlopeProj;
     uintptr_t sithTime_deltaMs;
     uintptr_t sithTime_deltaSec;
     uintptr_t sithTime_invDelta;
@@ -46,6 +47,9 @@ struct EngineAddrs {
     uintptr_t fnSetPosAndRot;
     uintptr_t fnDestroyThing;
     uintptr_t fnConsolePrint;
+    uintptr_t fnPuppetPlayMode;
+    uintptr_t fnCogSendMessageEx;
+    uintptr_t fnTrackMoveToFrame;
 };
 
 static constexpr EngineAddrs ADDRS_EN_V10 = {
@@ -55,11 +59,12 @@ static constexpr EngineAddrs ADDRS_EN_V10 = {
     0x005542C0, 0x005542CC, 0x005B7200, 0x006A2010,
     0x006A2020, 0x006AF870, 0x006AF878, 0x006AF8BC,
     0x006AF8C0, 0x006B5A40, 0x006B17C0,
-    0x00449E70, 0x00458780, 0x00467F30,
+    0x00449E70, 0x00458780, 0x00467F30, 0x0045C0B4,
     0x00541D3C, 0x00541D40, 0x00541D44,
     0x005426A8, 0x0054CBDC,
     0x00461900, 0x00461330, 0x004613E0, 0x00461730,
-    0x00460E20, 0x004580D0
+    0x00460E20, 0x004580D0,
+    0x00455740, 0x00452BE0, 0x0046C7C0
 };
 
 static constexpr EngineAddrs ADDRS_FR_V101 = {
@@ -69,11 +74,12 @@ static constexpr EngineAddrs ADDRS_FR_V101 = {
     0x00554360, 0x0055436C, 0x005B72A0, 0x006A20B0,
     0x006A20C0, 0x006AF910, 0x006AF918, 0x006AF95C,
     0x006AF960, 0x006B5AE0, 0x006B1860,
-    0x00449C60, 0x00458560, 0x00467D00,
+    0x00449C60, 0x00458560, 0x00467D00, 0x0045BE94,
     0x00541DDC, 0x00541DE0, 0x00541DE4,
     0x00542748, 0x0054CC7C,
     0x004616D0, 0x00461100, 0x004611B0, 0x00461500,
-    0x00460BF0, 0x00457EB0
+    0x00460BF0, 0x00457EB0,
+    0x00455530, 0x004529D0, 0x0046C590
 };
 
 extern EngineAddrs g_addr;

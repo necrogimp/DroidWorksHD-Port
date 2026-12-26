@@ -101,4 +101,11 @@ namespace DWHD {
     void InstallEngineHooks();
     bool IsHD3DRuntimeEnabled();
     void SetHD3DRuntimeEnabled(bool en);
+
+    // Direct trampoline callers for Co-op v2 replay (bypass hook reentrancy)
+    int   CallOrig_PuppetPlayMode(void* thing, int subMode, int callback);
+    void  CallOrig_TrackMoveToFrame(void* thing, int goalFrame, float speed);
+    float CallOrig_CogSendMessageEx(void* cog, int msgId, int senderType, int senderIdx,
+                                    int sourceType, int sourceIdx, int linkId,
+                                    float p0, float p1, float p2, float p3);
 }

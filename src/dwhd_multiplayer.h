@@ -4,10 +4,10 @@
 namespace DWHD {
 
 // =========================================================================
-// DroidWorks HD Co-op Multiplayer Protocol (UDP, v1)
+// DroidWorks HD Co-op Multiplayer Protocol (UDP, v2)
 // =========================================================================
 static constexpr uint32_t MP_MAGIC        = 0x504D5744u; // "DWMP"
-static constexpr uint16_t MP_PROTO_VER    = 1;
+static constexpr uint16_t MP_PROTO_VER    = 2;
 static constexpr uint32_t MP_MAX_SYNC_OBJ = 12;
 
 enum MPPacketType : uint8_t {
@@ -15,8 +15,10 @@ enum MPPacketType : uint8_t {
     MP_PKT_DISCOVER_ACK = 0x02, // Host -> Client reply with host name & level
     MP_PKT_HELLO        = 0x03, // Handshake / keepalive request
     MP_PKT_HELLO_ACK    = 0x04, // Handshake / keepalive reply
-    MP_PKT_PLAYER_STATE = 0x10, // 60 Hz droid position, orientation, velocity, sector
-    MP_PKT_OBJ_DELTA    = 0x20, // 20 Hz dynamic world objects (crates, doors, platforms)
+    MP_PKT_PLAYER_STATE = 0x10, // 60 Hz droid position, orientation, velocity, sector & puppet anim
+    MP_PKT_OBJ_DELTA    = 0x20, // 20 Hz dynamic world objects (pushable crates/blocks)
+    MP_PKT_DOOR_MOVE    = 0x22, // Smooth path-mover sync (sithTrackThing_MoveToFrame: doors/elevators)
+    MP_PKT_COG_EVENT    = 0x24, // Interactive COG trigger sync (sithCog_SendMessageEx: switches/puzzles)
     MP_PKT_BYE          = 0xFF  // Graceful disconnect
 };
 
@@ -43,11 +45,36 @@ struct MPPlayerStatePacket {
     char           levelName[32];
     char           playerName[16];
     uint8_t        inMission;
-    uint8_t        reserved[3];
+    uint8_t        animMajor;
+    uint8_t        animSub;
+    uint8_t        reserved;
+    uint16_t       animSeq;
+    int16_t        localThingIdx;
     int32_t        sectorId;
     float          pos[3];
     float          lookMat[9]; // rvec(3), lvec(3), uvec(3)
     float          vel[3];
+};
+
+struct MPDoorMovePacket {
+    MPPacketHeader hdr;
+    uint32_t       levelHash;
+    int32_t        thingIdx;
+    int32_t        goalFrame;
+    float          speed;
+};
+
+struct MPCogEventPacket {
+    MPPacketHeader hdr;
+    uint32_t       levelHash;
+    int32_t        cogIdx;
+    int32_t        msgId;
+    int32_t        senderType;
+    int32_t        senderIdx;
+    int32_t        sourceType;
+    int32_t        sourceIdx;
+    int32_t        linkId;
+    float          params[4];
 };
 
 struct MPSyncObjEntry {
@@ -88,6 +115,11 @@ struct MPHudSnapshot {
     char     remoteLevel[32];
     char     toastMsg[96];  // Temporary status banner (e.g. F5/F6/F8 feedback)
     uint32_t toastExpireMs;
+    uint32_t doorMovesRx;   // Co-op v2 telemetry (doors/elevators synced)
+    uint32_t cogEventsRx;   // Co-op v2 telemetry (COG switches/triggers synced)
+    uint16_t remoteAnimSeq; // Co-op v2 telemetry (remote droid puppet anim seq)
+    uint8_t  remoteAnimSub;
+    uint8_t  reservedHud;
 };
 
 // Lifecycle (called from dwhd_hooks / ddraw_main)
@@ -102,6 +134,13 @@ void MP_PollNetworkOnly();
 
 // Called right BEFORE sithPlayer_Close / level teardown to clear remote droid pointer safely
 void MP_OnLevelUnload();
+
+// Co-op v2 engine hook callbacks (called from dwhd_hooks on main thread)
+void MP_OnLocalPuppetPlayMode(void* thing, int subMode);
+void MP_OnLocalDoorMove(void* thing, int goalFrame, float speed);
+void MP_OnLocalCogMessage(void* cog, int msgId, int senderType, int senderIdx,
+                          int sourceType, int sourceIdx, int linkId,
+                          float p0, float p1, float p2, float p3);
 
 // Hotkey actions (called from DWHD_WndProc on main thread)
 void MP_ToggleHost();      // F5

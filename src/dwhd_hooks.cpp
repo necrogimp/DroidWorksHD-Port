@@ -22,6 +22,9 @@ static uint8_t* g_trampolineFlush = nullptr;
 static uint8_t* g_trampolineMainTick = nullptr;
 static uint8_t* g_trampolinePlayerClose = nullptr;
 static uint8_t* g_trampolineTimeTick = nullptr;
+static uint8_t* g_trampolinePuppetPlay = nullptr;
+static uint8_t* g_trampolineTrackMove = nullptr;
+static uint8_t* g_trampolineCogSendEx = nullptr;
 
 static uint8_t* BuildTrampoline(uintptr_t targetAddr, size_t stealBytes) {
     uint8_t* mem = (uint8_t*)VirtualAlloc(nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -183,8 +186,61 @@ static void __cdecl Hook_rdFinishFrame() {
 }
 
 // =========================================================================
-// Sith Engine Physics Stabilization (FixSlopes) & Co-op Multiplayer Hooks
+// Sith Engine Physics Stabilization (OpenJKDF2 1/15s Slope Fix) & Co-op Hooks
 // =========================================================================
+static float     g_slopeMinDt      = 0.0001f;
+static float     g_slopeCanonDt    = 1.0f / 15.0f; // OpenJKDF2 CANONICAL_PHYS_TICKRATE for DroidWorks
+static float     g_slopeCanonHz    = 15.0f;
+static uintptr_t g_slopeReturnAddr = 0;
+
+// In sithPhysics_UpdateAttachedThingPhysics (EN 0x0045C0B4, FR 0x0045BE94):
+// Scales the surface-normal velocity projection v109 by (dt * 15.0) when dt < 1/15s,
+// fixing the classic 60 FPS slope-climbing drag bug identically to OpenJKDF2 dw-decomp!
+static __declspec(naked) void Hook_SlopePhysicsCave() {
+    __asm {
+        push eax
+        fld  dword ptr [esp + 0x94]
+        fcom dword ptr [g_slopeMinDt]
+        fnstsw ax
+        and  ah, 0x45
+        jnz  skip_scale
+        fcom dword ptr [g_slopeCanonDt]
+        fnstsw ax
+        and  ah, 0x45
+        cmp  ah, 0x01
+        jne  skip_scale
+        fmul dword ptr [g_slopeCanonHz]
+        fmulp st(1), st(0)
+        jmp  done_scale
+    skip_scale:
+        fstp st(0)
+    done_scale:
+        pop  eax
+        fld  dword ptr [esp + 0x34]
+        fld  dword ptr [esp + 0x38]
+        jmp  dword ptr [g_slopeReturnAddr]
+    }
+}
+
+static bool InstallSlopePhysicsPatch(uintptr_t addr) {
+    static const uint8_t kExpected[8] = { 0xD9, 0x44, 0x24, 0x34, 0xD9, 0x44, 0x24, 0x38 };
+    uint8_t* p = (uint8_t*)addr;
+    if (memcmp(p, kExpected, 8) != 0) return false;
+    g_slopeReturnAddr = addr + 8;
+    DWORD oldProt = 0;
+    if (!VirtualProtect(p, 8, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+    int32_t rel = (int32_t)((uintptr_t)&Hook_SlopePhysicsCave - (addr + 5));
+    p[0] = 0xE9;
+    memcpy(p + 1, &rel, 4);
+    p[5] = 0x90;
+    p[6] = 0x90;
+    p[7] = 0x90;
+    DWORD dummy = 0;
+    VirtualProtect(p, 8, oldProt, &dummy);
+    FlushInstructionCache(GetCurrentProcess(), p, 8);
+    return true;
+}
+
 static void __cdecl Hook_sithTime_Tick() {
     if (g_trampolineTimeTick) {
         ((void(__cdecl*)())g_trampolineTimeTick)();
@@ -221,6 +277,60 @@ static void __cdecl Hook_sithPlayer_Close() {
     if (g_trampolinePlayerClose) {
         ((void(__cdecl*)())g_trampolinePlayerClose)();
     }
+}
+
+// Co-op v2 Trampoline Callers & Hooks (Droid Animations, Doors/Elevators, COG Triggers)
+int CallOrig_PuppetPlayMode(void* thing, int subMode, int callback) {
+    if (g_trampolinePuppetPlay) {
+        return ((int(__cdecl*)(void*, int, int))g_trampolinePuppetPlay)(thing, subMode, callback);
+    }
+    if (g_addr.fnPuppetPlayMode) {
+        return ((int(__cdecl*)(void*, int, int))g_addr.fnPuppetPlayMode)(thing, subMode, callback);
+    }
+    return -1;
+}
+
+void CallOrig_TrackMoveToFrame(void* thing, int goalFrame, float speed) {
+    if (g_trampolineTrackMove) {
+        ((void(__cdecl*)(void*, int, float))g_trampolineTrackMove)(thing, goalFrame, speed);
+    } else if (g_addr.fnTrackMoveToFrame) {
+        ((void(__cdecl*)(void*, int, float))g_addr.fnTrackMoveToFrame)(thing, goalFrame, speed);
+    }
+}
+
+float CallOrig_CogSendMessageEx(void* cog, int msgId, int senderType, int senderIdx,
+                                int sourceType, int sourceIdx, int linkId,
+                                float p0, float p1, float p2, float p3) {
+    if (g_trampolineCogSendEx) {
+        return ((float(__cdecl*)(void*, int, int, int, int, int, int, float, float, float, float))g_trampolineCogSendEx)(
+            cog, msgId, senderType, senderIdx, sourceType, sourceIdx, linkId, p0, p1, p2, p3);
+    }
+    if (g_addr.fnCogSendMessageEx) {
+        return ((float(__cdecl*)(void*, int, int, int, int, int, int, float, float, float, float))g_addr.fnCogSendMessageEx)(
+            cog, msgId, senderType, senderIdx, sourceType, sourceIdx, linkId, p0, p1, p2, p3);
+    }
+    return 0.0f;
+}
+
+static int __cdecl Hook_sithPuppet_PlayMode(void* thing, int subMode, int callback) {
+    int res = CallOrig_PuppetPlayMode(thing, subMode, callback);
+    if (res >= 0) {
+        MP_OnLocalPuppetPlayMode(thing, subMode);
+    }
+    return res;
+}
+
+static void __cdecl Hook_sithTrackThing_MoveToFrame(void* thing, int goalFrame, float speed) {
+    CallOrig_TrackMoveToFrame(thing, goalFrame, speed);
+    MP_OnLocalDoorMove(thing, goalFrame, speed);
+}
+
+static float __cdecl Hook_sithCog_SendMessageEx(void* cog, int msgId, int senderType, int senderIdx,
+                                                int sourceType, int sourceIdx, int linkId,
+                                                float p0, float p1, float p2, float p3) {
+    float res = CallOrig_CogSendMessageEx(cog, msgId, senderType, senderIdx, sourceType, sourceIdx, linkId, p0, p1, p2, p3);
+    MP_OnLocalCogMessage(cog, msgId, senderType, senderIdx, sourceType, sourceIdx, linkId, p0, p1, p2, p3);
+    return res;
 }
 
 // =========================================================================
@@ -412,8 +522,35 @@ void InstallEngineHooks() {
             g_trampolineTimeTick = BuildTrampoline(g_addr.sithTime_Tick, 6);
             if (g_trampolineTimeTick) okTime = WriteJump5(g_addr.sithTime_Tick, (uintptr_t)&Hook_sithTime_Tick);
         }
-        DWHD_Log("Sith gameplay hooks installed: mainTick=%d playerClose=%d timeTick=%d (FixSlopes=%d)",
-                 (int)okTick, (int)okClose, (int)okTime, (int)g_cfg.fixSlopes);
+        bool okSlope = false;
+        if (g_cfg.fixSlopes && g_addr.sithPhysics_SlopeProj) {
+            okSlope = InstallSlopePhysicsPatch(g_addr.sithPhysics_SlopeProj);
+        }
+
+        // Co-op v2 hooks (droid animations, smooth doors/elevators, COG switch/puzzle triggers)
+        bool okPuppet = false, okTrack = false, okCog = false;
+        const uint8_t* sigPuppet = (const uint8_t*)g_addr.fnPuppetPlayMode;
+        const uint8_t* sigTrack  = (const uint8_t*)g_addr.fnTrackMoveToFrame;
+        const uint8_t* sigCog    = (const uint8_t*)g_addr.fnCogSendMessageEx;
+
+        if (sigPuppet && sigPuppet[0] == 0x53 && sigPuppet[1] == 0x55 && sigPuppet[2] == 0x56 &&
+            sigPuppet[3] == 0x57 && sigPuppet[4] == 0x8B && sigPuppet[5] == 0x7C) {
+            g_trampolinePuppetPlay = BuildTrampoline(g_addr.fnPuppetPlayMode, 8);
+            if (g_trampolinePuppetPlay) okPuppet = WriteJump5(g_addr.fnPuppetPlayMode, (uintptr_t)&Hook_sithPuppet_PlayMode);
+        }
+        if (sigTrack && sigTrack[0] == 0x8B && sigTrack[1] == 0x44 && sigTrack[2] == 0x24 &&
+            sigTrack[3] == 0x08 && sigTrack[4] == 0x56 && sigTrack[5] == 0x8B) {
+            g_trampolineTrackMove = BuildTrampoline(g_addr.fnTrackMoveToFrame, 9);
+            if (g_trampolineTrackMove) okTrack = WriteJump5(g_addr.fnTrackMoveToFrame, (uintptr_t)&Hook_sithTrackThing_MoveToFrame);
+        }
+        if (sigCog && sigCog[0] == 0x53 && sigCog[1] == 0x55 && sigCog[2] == 0x56 &&
+            sigCog[3] == 0x8B && sigCog[4] == 0x74 && sigCog[5] == 0x24 && sigCog[6] == 0x10) {
+            g_trampolineCogSendEx = BuildTrampoline(g_addr.fnCogSendMessageEx, 7);
+            if (g_trampolineCogSendEx) okCog = WriteJump5(g_addr.fnCogSendMessageEx, (uintptr_t)&Hook_sithCog_SendMessageEx);
+        }
+
+        DWHD_Log("Sith gameplay hooks installed: mainTick=%d playerClose=%d timeTick=%d slope15Hz=%d coopV2(pup=%d trk=%d cog=%d) (FixSlopes=%d)",
+                 (int)okTick, (int)okClose, (int)okTime, (int)okSlope, (int)okPuppet, (int)okTrack, (int)okCog, (int)g_cfg.fixSlopes);
     } else {
         DWHD_Log("WARNING: Executable signature mismatch [%s] at 0x%08lX/0x%08lX! Skipping 3D hooks.",
                  g_addr.versionTag, (unsigned long)g_addr.rdCache_Flush, (unsigned long)g_addr.rdAdvanceFrame);

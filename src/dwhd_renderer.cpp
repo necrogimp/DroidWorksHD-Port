@@ -914,7 +914,11 @@ void NotifyPrimaryUnlock() {
                 const uint8_t* prow = g_pre3DBuf2D + ry * GAME_W;
                 uint8_t* mrow = g_overlayMask + ry * GAME_W;
                 for (int rx = vr.left; rx <= vr.right; ++rx) {
-                    mrow[rx] = (frow[rx] != prow[rx]) ? 255 : 0;
+                    if (IsIn3DGameplay()) {
+                        mrow[rx] = (frow[rx] != SENTINEL_BYTE) ? 255 : 0;
+                    } else {
+                        mrow[rx] = (frow[rx] != prow[rx]) ? 255 : 0;
+                    }
                 }
             }
         }
@@ -949,7 +953,11 @@ void NotifyPrimaryBltRect(int x, int y, int w, int h, bool fromBackBuffer, bool 
                 const uint8_t* prow = g_pre3DBuf2D + ry * GAME_W;
                 uint8_t* mrow = g_overlayMask + ry * GAME_W;
                 for (int rx = vr.left; rx <= vr.right; ++rx) {
-                    mrow[rx] = (brow[rx] != prow[rx]) ? 255 : 0;
+                    if (IsIn3DGameplay()) {
+                        mrow[rx] = (brow[rx] != SENTINEL_BYTE) ? 255 : 0;
+                    } else {
+                        mrow[rx] = (brow[rx] != prow[rx]) ? 255 : 0;
+                    }
                 }
             }
         }
@@ -1076,12 +1084,13 @@ void NotifyBackBufferUnlock() {
     int y0 = std::max(0, g_vpY0);
     int x1 = std::min(GAME_W - 1, g_vpX1);
     int y1 = std::min(GAME_H - 1, g_vpY1);
+    bool inGameplay = IsIn3DGameplay();
     for (int y = y0; y <= y1; ++y) {
         const uint8_t* brow = g_backBuf2D + y * GAME_W;
         const uint8_t* prow = g_pre3DBuf2D + y * GAME_W;
         uint8_t* mrow = g_overlayMask + y * GAME_W;
         for (int x = x0; x <= x1; ++x) {
-            if (brow[x] != prow[x]) {
+            if (inGameplay ? (brow[x] != SENTINEL_BYTE) : (brow[x] != prow[x])) {
                 mrow[x] = 255;
             }
         }
@@ -1535,6 +1544,19 @@ void On3DFinishFrame() {
         g_transVerts.clear();
     }
 
+    if (g_cur3DTargetType == 0 && IsIn3DGameplay()) {
+        // Fill the 3D viewport in the 2D backbuffer with SENTINEL_BYTE so any pixel
+        // drawn by the game's CPU cockpit HUD blitter (even identical to last frame)
+        // is detected accurately as opaque overlay, while untouched holes show HD 3D.
+        int x0 = std::max(0, g_vpX0);
+        int y0 = std::max(0, g_vpY0);
+        int x1 = std::min(GAME_W - 1, g_vpX1);
+        int y1 = std::min(GAME_H - 1, g_vpY1);
+        for (int y = y0; y <= y1; ++y) {
+            memset(g_backBuf2D + y * GAME_W + x0, SENTINEL_BYTE, x1 - x0 + 1);
+        }
+    }
+
     if (g_cur3DTargetType == 1) {
         // Single-buffered Primary mode: resolve 1080p MSAA RT immediately & mark dirty
         if (g_actualMSAA > 1 && g_tex3DResolve) {
@@ -1679,13 +1701,18 @@ void PresentPrimaryIfDirty(bool force) {
 
         static uint8_t liveMask[GAME_W * GAME_H];
         memcpy(liveMask, g_overlayMask, sizeof(liveMask));
+        bool inGameplay = IsIn3DGameplay();
         for (const RECT& vr : g_3dViewports) {
             for (int y = vr.top; y <= vr.bottom; ++y) {
                 const uint8_t* frow = g_frontBuf2D + y * GAME_W;
                 const uint8_t* prow = g_pre3DBuf2D + y * GAME_W;
                 uint8_t* mrow = liveMask + y * GAME_W;
                 for (int x = vr.left; x <= vr.right; ++x) {
-                    if (frow[x] != prow[x]) mrow[x] = 255;
+                    if (inGameplay) {
+                        mrow[x] = (frow[x] != SENTINEL_BYTE) ? 255 : 0;
+                    } else if (frow[x] != prow[x]) {
+                        mrow[x] = 255;
+                    }
                 }
             }
         }

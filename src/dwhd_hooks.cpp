@@ -334,12 +334,22 @@ static float __cdecl Hook_sithCog_SendMessageEx(void* cog, int msgId, int sender
 }
 
 // =========================================================================
-// Zero-Copy Language File Redirector (CreateFileA IAT Hook)
+// Zero-Copy Language File Redirector & Unified FR/EN Save Redirector
 // Redirects dw*.gob and Movie\*.san -> Lang\FR\ or Lang\EN\ cleanly,
-// while keeping Player\ saves and Music\ shared in root g_gameDir!
+// and redirects FR's "Joueur\" saves -> shared "Player\" so FR & EN share
+// 100% of profiles (.plr), droid blueprints (.drd), and screenshots!
 // =========================================================================
 typedef HANDLE (WINAPI *PFN_CreateFileA)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
-static PFN_CreateFileA g_origCreateFileA = nullptr;
+typedef HANDLE (WINAPI *PFN_FindFirstFileA)(LPCSTR, LPWIN32_FIND_DATAA);
+typedef BOOL   (WINAPI *PFN_CreateDirectoryA)(LPCSTR, LPSECURITY_ATTRIBUTES);
+typedef BOOL   (WINAPI *PFN_RemoveDirectoryA)(LPCSTR);
+typedef BOOL   (WINAPI *PFN_DeleteFileA)(LPCSTR);
+
+static PFN_CreateFileA      g_origCreateFileA = nullptr;
+static PFN_FindFirstFileA   g_origFindFirstFileA = nullptr;
+static PFN_CreateDirectoryA g_origCreateDirectoryA = nullptr;
+static PFN_RemoveDirectoryA g_origRemoveDirectoryA = nullptr;
+static PFN_DeleteFileA      g_origDeleteFileA = nullptr;
 
 static bool EndsWithCI(const char* s, const char* suf) {
     size_t sl = strlen(s), fl = strlen(suf);
@@ -347,8 +357,41 @@ static bool EndsWithCI(const char* s, const char* suf) {
     return _stricmp(s + (sl - fl), suf) == 0;
 }
 
+static bool IsSlash(char c) { return c == '\\' || c == '/'; }
+
+// Redirects any FR "Joueur" save directory path to shared "Player" directory.
+static bool RedirectJoueurToPlayer(LPCSTR inPath, char* outBuf, size_t outSize) {
+    if (!inPath || !inPath[0]) return false;
+
+    const char* p = inPath;
+    size_t prefixLen = 0;
+
+    size_t gdLen = strlen(g_gameDir);
+    if (gdLen > 0 && _strnicmp(p, g_gameDir, gdLen) == 0 && IsSlash(p[gdLen])) {
+        prefixLen = gdLen + 1;
+        p += prefixLen;
+    } else if (p[0] == '.' && IsSlash(p[1])) {
+        prefixLen = 2;
+        p += 2;
+    }
+
+    // Match "Joueur" followed by end-of-string or path separator
+    if (_strnicmp(p, "Joueur", 6) == 0 && (p[6] == '\0' || IsSlash(p[6]))) {
+        if (prefixLen >= outSize) return false;
+        if (prefixLen > 0) memcpy(outBuf, inPath, prefixLen);
+        int n = _snprintf_s(outBuf + prefixLen, outSize - prefixLen, _TRUNCATE, "Player%s", p + 6);
+        return n > 0;
+    }
+    return false;
+}
+
 static HANDLE WINAPI Hook_CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
                                       LPSECURITY_ATTRIBUTES lpSec, DWORD dwDisp, DWORD dwFlags, HANDLE hTmpl) {
+    char saveBuf[MAX_PATH];
+    if (RedirectJoueurToPlayer(lpFileName, saveBuf, sizeof(saveBuf))) {
+        return g_origCreateFileA(saveBuf, dwDesiredAccess, dwShareMode, lpSec, dwDisp, dwFlags, hTmpl);
+    }
+
     if (g_langDir[0] && lpFileName && !(dwDesiredAccess & GENERIC_WRITE)) {
         // Normalize check: is it opening a .gob or .san file (either relative or under g_gameDir)?
         if (EndsWithCI(lpFileName, ".gob") || EndsWithCI(lpFileName, ".san")) {
@@ -387,6 +430,38 @@ static HANDLE WINAPI Hook_CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, 
     }
     return g_origCreateFileA ? g_origCreateFileA(lpFileName, dwDesiredAccess, dwShareMode, lpSec, dwDisp, dwFlags, hTmpl)
                              : INVALID_HANDLE_VALUE;
+}
+
+static HANDLE WINAPI Hook_FindFirstFileA(LPCSTR lpFileName, LPWIN32_FIND_DATAA lpFindFileData) {
+    char saveBuf[MAX_PATH];
+    if (RedirectJoueurToPlayer(lpFileName, saveBuf, sizeof(saveBuf))) {
+        return g_origFindFirstFileA(saveBuf, lpFindFileData);
+    }
+    return g_origFindFirstFileA ? g_origFindFirstFileA(lpFileName, lpFindFileData) : INVALID_HANDLE_VALUE;
+}
+
+static BOOL WINAPI Hook_CreateDirectoryA(LPCSTR lpPathName, LPSECURITY_ATTRIBUTES lpSec) {
+    char saveBuf[MAX_PATH];
+    if (RedirectJoueurToPlayer(lpPathName, saveBuf, sizeof(saveBuf))) {
+        return g_origCreateDirectoryA(saveBuf, lpSec);
+    }
+    return g_origCreateDirectoryA ? g_origCreateDirectoryA(lpPathName, lpSec) : FALSE;
+}
+
+static BOOL WINAPI Hook_RemoveDirectoryA(LPCSTR lpPathName) {
+    char saveBuf[MAX_PATH];
+    if (RedirectJoueurToPlayer(lpPathName, saveBuf, sizeof(saveBuf))) {
+        return g_origRemoveDirectoryA(saveBuf);
+    }
+    return g_origRemoveDirectoryA ? g_origRemoveDirectoryA(lpPathName) : FALSE;
+}
+
+static BOOL WINAPI Hook_DeleteFileA(LPCSTR lpFileName) {
+    char saveBuf[MAX_PATH];
+    if (RedirectJoueurToPlayer(lpFileName, saveBuf, sizeof(saveBuf))) {
+        return g_origDeleteFileA(saveBuf);
+    }
+    return g_origDeleteFileA ? g_origDeleteFileA(lpFileName) : FALSE;
 }
 
 // =========================================================================
@@ -561,7 +636,12 @@ void InstallEngineHooks() {
     bool r2 = PatchIATByName("ADVAPI32.dll", "RegQueryValueExA", (void*)&Hook_RegQueryValueExA, (void**)&g_origRegQueryValueExA);
     bool r3 = PatchIATByName("ADVAPI32.dll", "RegCloseKey",      (void*)&Hook_RegCloseKey,      (void**)&g_origRegCloseKey);
     bool f1 = PatchIATByName("KERNEL32.dll", "CreateFileA",      (void*)&Hook_CreateFileA,      (void**)&g_origCreateFileA);
-    DWHD_Log("No-CD & Language IAT hooks installed: reg=%d/%d/%d createFile=%d", (int)r1, (int)r2, (int)r3, (int)f1);
+    bool f2 = PatchIATByName("KERNEL32.dll", "FindFirstFileA",   (void*)&Hook_FindFirstFileA,   (void**)&g_origFindFirstFileA);
+    bool f3 = PatchIATByName("KERNEL32.dll", "CreateDirectoryA", (void*)&Hook_CreateDirectoryA, (void**)&g_origCreateDirectoryA);
+    bool f4 = PatchIATByName("KERNEL32.dll", "RemoveDirectoryA", (void*)&Hook_RemoveDirectoryA, (void**)&g_origRemoveDirectoryA);
+    bool f5 = PatchIATByName("KERNEL32.dll", "DeleteFileA",      (void*)&Hook_DeleteFileA,      (void**)&g_origDeleteFileA);
+    DWHD_Log("No-CD, Language & Unified Save IAT hooks installed: reg=%d/%d/%d fs=%d/%d/%d/%d/%d (Joueur->Player)",
+             (int)r1, (int)r2, (int)r3, (int)f1, (int)f2, (int)f3, (int)f4, (int)f5);
 
     AudioInit();
     bool a1 = PatchIATByName("WINMM.dll", "mciSendCommandA", (void*)&Hook_mciSendCommandA, nullptr);

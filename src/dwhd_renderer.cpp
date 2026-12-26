@@ -40,6 +40,8 @@ static uint32_t g_paletteBGRA[256];            // 0xAARRGGBB (little endian B,G,
 static bool g_paletteDirty = true;
 static bool g_primaryDirty = false;
 static DWORD g_lastFlipTick = 0;
+static DWORD g_lastPrimaryPresentTick = 0;
+static DWORD g_in3DPassStartTick = 0;
 static DWORD g_timerTicks = 0;
 
 static ID3D11Texture2D* g_tex2DPre = nullptr;
@@ -855,7 +857,51 @@ uint8_t* GetBackBuffer2D() { return g_backBuf2D; }
 int GetBackBufferPitch() { return GAME_W; }
 void MarkPrimaryDirty() { g_primaryDirty = true; }
 
-void NotifyPrimaryBltRect(int x, int y, int w, int h, bool fromBackBuffer) {
+static bool RectContainsPt(const RECT& r, int x, int y) {
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+
+static bool IsInsideAny3DViewport(int x, int y) {
+    for (const RECT& vr : g_3dViewports) {
+        if (RectContainsPt(vr, x, y)) return true;
+    }
+    return false;
+}
+
+static void AddUnique3DViewport(const RECT& vr) {
+    for (const RECT& existing : g_3dViewports) {
+        if (existing.left == vr.left && existing.top == vr.top &&
+            existing.right == vr.right && existing.bottom == vr.bottom) {
+            return;
+        }
+    }
+    if (g_3dViewports.size() < 16) {
+        g_3dViewports.push_back(vr);
+    }
+}
+
+void NotifyPrimaryUnlock() {
+    g_primaryDirty = true;
+    if (g_lastFlipHad3D && !g_in3DPass) {
+        // Reconcile mask inside 3D viewports so cursor/UI erases never stick on top of 3D droid
+        for (const RECT& vr : g_3dViewports) {
+            for (int ry = vr.top; ry <= vr.bottom; ++ry) {
+                const uint8_t* frow = g_frontBuf2D + ry * GAME_W;
+                const uint8_t* prow = g_pre3DBuf2D + ry * GAME_W;
+                uint8_t* mrow = g_overlayMask + ry * GAME_W;
+                for (int rx = vr.left; rx <= vr.right; ++rx) {
+                    mrow[rx] = (frow[rx] != prow[rx]) ? 255 : 0;
+                }
+            }
+        }
+    }
+    DWORD now = GetTickCount();
+    if (!g_in3DPass && (now - g_lastPrimaryPresentTick) >= 16 && (now - g_lastFlipTick) >= 120) {
+        PresentPrimaryIfDirty(false);
+    }
+}
+
+void NotifyPrimaryBltRect(int x, int y, int w, int h, bool fromBackBuffer, bool hasColorKey) {
     g_primaryDirty = true;
     int x0 = std::max(0, x);
     int y0 = std::max(0, y);
@@ -865,48 +911,88 @@ void NotifyPrimaryBltRect(int x, int y, int w, int h, bool fromBackBuffer) {
 
     if (fromBackBuffer && g_has3DThisFrame && IsHD3DRuntimeEnabled()) {
         // Workshop / Briefing rendered 3D into BackBuffer and is Blt-presenting it to Primary!
+        if (g_in3DPass) {
+            // Ensure deferred translucent faces are flushed if game blitted before rdFinishFrame
+            On3DFinishFrame();
+        }
         if (g_actualMSAA > 1 && g_tex3DResolve) {
             g_ctx->ResolveSubresource(g_tex3DResolve, 0, g_tex3DMSAA, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
         }
-        // Detect any post-3D 2D HUD/sockets written to BackBuffer since rdAdvanceFrame
+        // Reconcile post-3D 2D overlay mask cleanly inside every active 3D viewport
         for (const RECT& vr : g_3dViewports) {
             for (int ry = vr.top; ry <= vr.bottom; ++ry) {
-                const uint8_t* brow = g_backBuf2D + ry * GAME_W;
+                const uint8_t* brow = g_frontBuf2D + ry * GAME_W;
                 const uint8_t* prow = g_pre3DBuf2D + ry * GAME_W;
                 uint8_t* mrow = g_overlayMask + ry * GAME_W;
                 for (int rx = vr.left; rx <= vr.right; ++rx) {
-                    if (brow[rx] != prow[rx]) {
-                        mrow[rx] = 255;
-                    }
+                    mrow[rx] = (brow[rx] != prow[rx]) ? 255 : 0;
                 }
             }
         }
         g_lastFlipHad3D = true;
         g_has3DThisFrame = false;
         g_in3DPass = false;
+
+        // Present immediately (throttled to 60Hz) so tight part-drag loops never starve WM_TIMER!
+        DWORD now = GetTickCount();
+        if ((now - g_lastPrimaryPresentTick) >= 15) {
+            PresentPrimaryIfDirty(true);
+        }
         return;
     }
 
     if (g_lastFlipHad3D) {
-        if (fromBackBuffer) {
-            // Subsequent BackBuffer->Primary partial blit (e.g. cursor/UI update): only mask pixels that differ from pre-3D background
-            for (int ry = y0; ry < y1; ++ry) {
-                const uint8_t* frow = g_frontBuf2D + ry * GAME_W;
-                const uint8_t* prow = g_pre3DBuf2D + ry * GAME_W;
-                uint8_t* mrow = g_overlayMask + ry * GAME_W;
-                for (int rx = x0; rx < x1; ++rx) {
-                    if (frow[rx] != prow[rx]) mrow[rx] = 255;
+        if (!fromBackBuffer && x0 == 0 && y0 == 0 && x1 == GAME_W && y1 == GAME_H) {
+            // Fullscreen 2D transition (e.g. leaving Workshop to menu/briefing)
+            memset(g_overlayMask, 255, sizeof(g_overlayMask));
+            g_lastFlipHad3D = false;
+            g_3dViewports.clear();
+        } else {
+            // Check if this is a large opaque UI popup (e.g. Parts Tray or Dialog box) vs cursor save/restore!
+            bool isLargeOpaquePopup = false;
+            if (!fromBackBuffer && !hasColorKey && ((x1 - x0) > 80 || (y1 - y0) > 80)) {
+                int totalPx = 0, diffPx = 0;
+                for (int ry = y0; ry < y1; ry += 2) {
+                    const uint8_t* frow = g_frontBuf2D + ry * GAME_W;
+                    const uint8_t* prow = g_pre3DBuf2D + ry * GAME_W;
+                    for (int rx = x0; rx < x1; rx += 2) {
+                        totalPx++;
+                        if (frow[rx] != prow[rx]) diffPx++;
+                    }
+                }
+                // A real UI popup differs heavily from the cyan grid; a background restore matches it!
+                if (totalPx > 0 && (diffPx * 4 >= totalPx)) {
+                    isLargeOpaquePopup = true;
                 }
             }
-        } else {
-            // Offscreen 2D blit onto Primary (e.g. Parts tray, Mission Select, Menu, Dialog)
-            for (int ry = y0; ry < y1; ++ry) {
-                memset(g_overlayMask + ry * GAME_W + x0, 255, x1 - x0);
-            }
-            if (x0 == 0 && y0 == 0 && x1 == GAME_W && y1 == GAME_H) {
-                g_lastFlipHad3D = false;
+
+            if (isLargeOpaquePopup) {
+                for (int ry = y0; ry < y1; ++ry) {
+                    memset(g_overlayMask + ry * GAME_W + x0, 255, x1 - x0);
+                }
+            } else {
+                // Cursor draw, cursor save-under restore, or partial BackBuffer update:
+                // Pixels matching pre-3D background MUST reset mask -> 0 so the 3D droid is NEVER erased!
+                for (int ry = y0; ry < y1; ++ry) {
+                    const uint8_t* frow = g_frontBuf2D + ry * GAME_W;
+                    const uint8_t* prow = g_pre3DBuf2D + ry * GAME_W;
+                    uint8_t* mrow = g_overlayMask + ry * GAME_W;
+                    for (int rx = x0; rx < x1; ++rx) {
+                        if (IsInsideAny3DViewport(rx, ry)) {
+                            mrow[rx] = (frow[rx] != prow[rx]) ? 255 : 0;
+                        } else {
+                            mrow[rx] = 255;
+                        }
+                    }
+                }
             }
         }
+    }
+
+    // Also present immediately (throttled to 60Hz) so mouse cursor & dragged parts stay live even if WM_TIMER is starved!
+    DWORD now = GetTickCount();
+    if (!g_in3DPass && (now - g_lastPrimaryPresentTick) >= 16 && (now - g_lastFlipTick) >= 120) {
+        PresentPrimaryIfDirty(false);
     }
 }
 
@@ -1066,9 +1152,9 @@ void On3DAdvanceFrame(int x0, int y0, int x1, int y1, int targetType) {
     if (!g_has3DThisFrame) {
         g_transVerts.clear();
         g_transDraws.clear();
-        g_3dViewports.clear();
         g_3DFacesThisFrame = 0;
         if (isFullScreen || !g_lastFlipHad3D) {
+            g_3dViewports.clear();
             memcpy(g_pre3DBuf2D, src2D, sizeof(g_pre3DBuf2D));
             const float clearCol[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
             g_ctx->ClearRenderTargetView(g_rtv3D, clearCol);
@@ -1084,12 +1170,13 @@ void On3DAdvanceFrame(int x0, int y0, int x1, int y1, int targetType) {
 
     g_has3DThisFrame = true;
     g_in3DPass = true;
+    g_in3DPassStartTick = GetTickCount();
     g_vpX0 = cx0;
     g_vpY0 = cy0;
     g_vpX1 = cx1;
     g_vpY1 = cy1;
     RECT vr = { g_vpX0, g_vpY0, g_vpX1, g_vpY1 };
-    g_3dViewports.push_back(vr);
+    AddUnique3DViewport(vr);
 
     // Mark 3D viewport interior as transparent in overlayMask (until post-3D 2D draws into it)
     for (int y = g_vpY0; y <= g_vpY1; ++y) {
@@ -1487,9 +1574,14 @@ static void CheckExternalCaptureTrigger() {
 }
 
 void PresentPrimaryIfDirty(bool force) {
-    if (!g_dev || !g_ctx || !g_swap || g_in3DPass) return;
-    Watchdog_Beat("PresentPrimary");
+    if (!g_dev || !g_ctx || !g_swap) return;
     DWORD now = GetTickCount();
+    if (g_in3DPass) {
+        // Guard against any unclosed 3D pass ever freezing frontend presentation!
+        if ((now - g_in3DPassStartTick) < 50) return;
+        g_in3DPass = false;
+    }
+    Watchdog_Beat("PresentPrimary");
     if (!force && (now - g_lastFlipTick) < 120) return;
 
     // Keep Co-op LAN discovery & lobby status alive on 2D menus / Workshop
@@ -1581,9 +1673,17 @@ void PresentPrimaryIfDirty(bool force) {
         g_screenshotPending = false;
     }
 
-    g_swap->Present(0, 0);
+    HRESULT hrPres = g_swap->Present(0, 0);
+    if (FAILED(hrPres)) {
+        DWHD_Log("WARNING: PresentPrimary SwapChain->Present failed (hr=0x%08lX)", (unsigned long)hrPres);
+    }
+    g_lastPrimaryPresentTick = GetTickCount();
     Watchdog_CountPrimaryBlt();
     g_primaryDirty = false;
+    if (g_pendingTexCacheClear && !g_in3DPass) {
+        InvalidateTextureCache();
+        g_pendingTexCacheClear = false;
+    }
 }
 
 void PresentFrame() {

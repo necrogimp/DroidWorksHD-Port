@@ -256,7 +256,7 @@ public:
                 DWHD::NotifyBackBufferBltRect(dx0, dy0, copyW, copyH, useCK, ckLow,
                                               srcBuf + sy0 * srcPitch + sx0, srcPitch);
             } else if (m_isPrimary) {
-                DWHD::NotifyPrimaryBltRect(dx0, dy0, copyW, copyH, srcSurf->m_isBackBuffer);
+                DWHD::NotifyPrimaryBltRect(dx0, dy0, copyW, copyH, srcSurf->m_isBackBuffer, useCK);
             }
         } else {
             // Nearest-neighbor stretched blit
@@ -277,7 +277,7 @@ public:
             if (m_isBackBuffer) {
                 DWHD::NotifyBackBufferBltRect(dx0, dy0, dx1 - dx0, dy1 - dy0, false, 0, nullptr, 0);
             } else if (m_isPrimary) {
-                DWHD::NotifyPrimaryBltRect(dx0, dy0, dx1 - dx0, dy1 - dy0, srcSurf->m_isBackBuffer);
+                DWHD::NotifyPrimaryBltRect(dx0, dy0, dx1 - dx0, dy1 - dy0, srcSurf->m_isBackBuffer, useCK);
             }
         }
         return DD_OK;
@@ -406,7 +406,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Unlock(LPVOID) override {
         if (m_isBackBuffer) DWHD::NotifyBackBufferUnlock();
-        if (m_isPrimary) DWHD::MarkPrimaryDirty();
+        if (m_isPrimary) DWHD::NotifyPrimaryUnlock();
         return DD_OK;
     }
     HRESULT STDMETHODCALLTYPE UpdateOverlay(LPRECT, LPDIRECTDRAWSURFACE, LPRECT, DWORD, LPDDOVERLAYFX) override { return DD_OK; }

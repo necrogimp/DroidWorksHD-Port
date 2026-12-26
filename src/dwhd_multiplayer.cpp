@@ -106,6 +106,7 @@ static char         g_peerIPStr[32] = "";
 static char         g_peerName[24] = "2eme joueur";
 
 static bool         g_connected = false;
+static DWORD        g_byeQuarantineUntilMs = 0; // ignore stray in-flight STATE packets right after a BYE
 static DWORD        g_lastRxMs = 0;
 static DWORD        g_lastStateTxMs = 0;
 static DWORD        g_lastObjTxMs = 0;
@@ -413,7 +414,7 @@ static bool SpawnRemoteDroidSafe(uint8_t* world, uint8_t* localPlayer) {
         g_remoteCurPos[0] = pos.x; g_remoteCurPos[1] = pos.y; g_remoteCurPos[2] = pos.z;
         memcpy(g_remoteCurMat, &rot.rvec, 9 * sizeof(float));
 
-        DWHD_Log("MP: Spawned brother's 3D droid! thing=0x%p idx=%d sector=%d",
+        DWHD_Log("MP: Spawned 2eme joueur's 3D droid! thing=0x%p idx=%d sector=%d",
                  spawned, ThingIdx(spawned), SectorId(targetSector));
         char msg[80];
         _snprintf_s(msg, sizeof(msg), _TRUNCATE, "[CO-OP] %s a rejoint la mission!", g_peerName);
@@ -944,6 +945,7 @@ static void PumpIncomingPackets(DWORD now) {
                 if (n >= (int)sizeof(MPDiscoverPacket)) {
                     const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
                     bool wasConnected = g_connected;
+                    g_byeQuarantineUntilMs = 0; // explicit (re)join handshake
                     SetPeerAddress(from);
                     if (dp->playerName[0]) strncpy_s(g_peerName, dp->playerName, _TRUNCATE);
                     g_connected = true;
@@ -973,6 +975,8 @@ static void PumpIncomingPackets(DWORD now) {
                 if (n >= (int)sizeof(MPPlayerStatePacket)) {
                     const MPPlayerStatePacket* ps = (const MPPlayerStatePacket*)buf;
                     bool wasConnected = g_connected;
+                    // A late/reordered UDP packet arriving just after BYE must NOT resurrect the peer
+                    if (!wasConnected && g_byeQuarantineUntilMs && (int32_t)(g_byeQuarantineUntilMs - now) > 0) break;
                     if (g_mode == MPMode::Host || !g_hasPeerAddr) {
                         SetPeerAddress(from);
                     }
@@ -1042,6 +1046,7 @@ static void PumpIncomingPackets(DWORD now) {
                 g_connected = false;
                 g_remoteInMission = false;
                 g_pingMs = 0;
+                g_byeQuarantineUntilMs = now + 1500;
                 DestroyRemoteDroidSafe();
                 break;
             }
@@ -1145,7 +1150,7 @@ void MP_OnGameTick() {
     // Poll UDP receive/send
     MP_PollNetworkOnly();
 
-    // Handle pending F8 teleport to brother
+    // Handle pending F8 teleport to 2nd player
     if (InterlockedExchange(&g_pendingTeleport, 0) != 0) {
         if (g_localInMission && g_connected && g_remoteInMission &&
             g_localLevelHash != 0 && g_localLevelHash == g_remoteLevelHash && g_remotePoseValid) {
@@ -1161,7 +1166,7 @@ void MP_OnGameTick() {
                         ((void(__cdecl*)(void*, void*, int, int))FN_THING_ENTER_SECTOR)(localPlayer, destSec, 1, 0);
                     }
                 }
-                // Place 0.45 units behind brother's forward vector so droids don't overlap!
+                // Place 0.45 units behind 2nd player's forward vector so droids don't overlap!
                 RdVec3 tpPos = {
                     g_remoteTargetPos[0] - g_remoteTargetMat[3] * 0.45f,
                     g_remoteTargetPos[1] - g_remoteTargetMat[4] * 0.45f,
@@ -1180,7 +1185,7 @@ void MP_OnGameTick() {
         }
     }
 
-    // Spawn or update brother's 3D droid when both peers are in the same mission!
+    // Spawn or update 2nd player's 3D droid when both peers are in the same mission!
     bool sameMission = g_connected && g_localInMission && g_remoteInMission &&
                        g_localLevelHash != 0 && g_localLevelHash == g_remoteLevelHash;
 

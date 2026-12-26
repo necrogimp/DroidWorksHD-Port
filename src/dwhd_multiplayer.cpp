@@ -103,7 +103,7 @@ static uint32_t     g_txSeq = 0;
 static bool         g_hasPeerAddr = false;
 static sockaddr_in  g_peerAddr = {};
 static char         g_peerIPStr[32] = "";
-static char         g_peerName[24] = "Frere";
+static char         g_peerName[24] = "2eme joueur";
 
 static bool         g_connected = false;
 static DWORD        g_lastRxMs = 0;
@@ -1231,7 +1231,7 @@ static bool StartHost() {
     }
     g_mode = MPMode::Host;
     g_hudEnabled = true;
-    SetToast("Hebergement CO-OP actif (UDP %d) - En attente de votre frere...", g_cfg.mpPort);
+    SetToast("Hebergement CO-OP actif (UDP %d) - En attente du 2eme joueur...", g_cfg.mpPort);
     return true;
 }
 

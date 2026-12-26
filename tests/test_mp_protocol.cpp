@@ -65,7 +65,7 @@ int main() {
     disc.hdr.type = MP_PKT_DISCOVER;
     disc.hdr.seq = 1;
     disc.hdr.timestampMs = GetTickCount();
-    strncpy_s(disc.playerName, "Frere", _TRUNCATE);
+    strncpy_s(disc.playerName, "Joueur2", _TRUNCATE);
 
     int sent = sendto(cli, (const char*)&disc, sizeof(disc), 0, (const sockaddr*)&hostAddr, sizeof(hostAddr));
     assert(sent == (int)sizeof(disc));
@@ -94,7 +94,7 @@ int main() {
 
     MP_GetHudSnapshot(snap);
     assert(snap.connected);
-    assert(strcmp(snap.peerName, "Frere") == 0);
+    assert(strcmp(snap.peerName, "Joueur2") == 0);
 
     MPDiscoverPacket helloAck = {};
     recvd = recvfrom(cli, (char*)&helloAck, sizeof(helloAck), 0, (sockaddr*)&from, &fromLen);
@@ -112,7 +112,7 @@ int main() {
     st.hdr.echoTimestampMs = helloAck.hdr.timestampMs;
     st.levelHash = MP_HashLevelName("mission01.jkl");
     strncpy_s(st.levelName, "mission01.jkl", _TRUNCATE);
-    strncpy_s(st.playerName, "Frere", _TRUNCATE);
+    strncpy_s(st.playerName, "Joueur2", _TRUNCATE);
     st.inMission = 1;
     st.animMajor = 0;
     st.animSub = 3; // walk/roll animation mode

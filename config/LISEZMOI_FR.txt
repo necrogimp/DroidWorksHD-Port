@@ -20,26 +20,26 @@ Le dossier est 100 % portable : aucun CD, aucun installateur, aucune cle de regi
 RACCOURCIS CLAVIER EN JEU
 -------------------------
   F5  : Heberger une partie Co-op (ou arreter le multijoueur)
-  F6  : Rejoindre votre frere (detection auto sur le meme Wi-Fi/LAN)
-  F8  : Se teleporter a cote du droide de votre frere (en mission)
+  F6  : Rejoindre le 2ème joueur (détection auto sur le même Wi-Fi/LAN)
+  F8  : Se téléporter à côté du droïde du 2ème joueur (en mission)
   F9  : Afficher / masquer le bandeau d'etat Multijoueur en haut a gauche
   F11 : Basculer entre le moteur 3D HD 1080p (4x MSAA) et le mode retro
   F12 : Prendre une capture d'ecran 1080p (enregistree dans ce dossier)
 
 
-JOUER EN CO-OP AVEC VOTRE FRERE (2 JOUEURS)
--------------------------------------------
-1. Copiez ce dossier complet "Star Wars DroidWorks HD" sur le PC de votre frere.
+JOUER EN CO-OP AVEC UN 2ÈME JOUEUR (2 JOUEURS)
+---------------------------------------------
+1. Copiez ce dossier complet "Star Wars DroidWorks HD" sur le PC du 2ème joueur.
 2. Sur le MEME Wi-Fi / reseau local (LAN) :
    - Lancez le jeu sur les deux PC (vous pouvez meme jouer l'un en FR et l'autre en EN).
    - Joueur 1 (Hote) appuie sur F5 (ou choisit "Co-op : Heberger" dans le lanceur).
-   - Joueur 2 (Frere) appuie sur F6 (ou choisit "Co-op : Rejoindre" avec HostIP=auto).
+   - 2ème joueur appuie sur F6 (ou choisit "Co-op : Rejoindre" avec HostIP=auto).
    - Autorisez DroidWorks dans le pare-feu Windows si demande.
 3. A DISTANCE (par Internet) :
    - Installez Radmin VPN ou ZeroTier sur les deux PC (meme reseau virtuel),
      puis mettez l'IP VPN de l'Hote dans le champ "IP Hote" du lanceur (ou HostIP= dans DroidWorksHD.ini).
    - Ou ouvrez le port UDP 27960 sur la box de l'Hote.
-4. Lancez la MEME mission : le droide 3D de votre frere apparait a 60 FPS !
+4. Lancez la MEME mission : le droïde 3D du 2ème joueur apparaît à 60 FPS !
    Caisses poussables, portes et plateformes mobiles sont synchronisees.
 
 

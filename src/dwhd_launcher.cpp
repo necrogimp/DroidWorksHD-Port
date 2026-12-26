@@ -144,7 +144,7 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                                       28, 230, 420, 22, hwnd, (HMENU)ID_CHK_WINDOWED, nullptr, nullptr);
             SendMessageA(g_hChkWin, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
-            mkLabel("En jeu : F5 Heberger | F6 Rejoindre | F8 TP Frere | F9 HUD | F12 Capture",
+            mkLabel("En jeu : F5 Heberger | F6 Rejoindre | F8 TP 2eme joueur | F9 HUD | F12 Capture",
                     16, 262, 448, 20, g_fontSmall, SS_CENTER);
 
             // Load current settings from DroidWorksHD.ini

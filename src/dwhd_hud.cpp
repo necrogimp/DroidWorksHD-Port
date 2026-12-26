@@ -320,7 +320,7 @@ void HudRender(ID3D11DeviceContext* ctx, int sw, int sh) {
 
     char line1[128] = "";
     char line2[128] = "";
-    char line3[128] = "F5:Heberger  F6:Rejoindre  F8:TP Frere  F9:HUD";
+    char line3[128] = "F5:Heberger  F6:Rejoindre  F8:TP 2eme joueur  F9:HUD";
 
     float statusR = 0.35f, statusG = 0.90f, statusB = 1.0f;
 
@@ -330,7 +330,7 @@ void HudRender(ID3D11DeviceContext* ctx, int sw, int sh) {
                         snap.port, snap.peerName, snap.pingMs);
             statusR = 0.25f; statusG = 1.0f; statusB = 0.45f;
         } else {
-            _snprintf_s(line1, sizeof(line1), _TRUNCATE, "CO-OP HOTE (:%d) | En attente de votre frere...", snap.port);
+            _snprintf_s(line1, sizeof(line1), _TRUNCATE, "CO-OP HOTE (:%d) | En attente du 2eme joueur...", snap.port);
             statusR = 0.35f; statusG = 0.90f; statusB = 1.0f;
         }
     } else if (snap.mode == MPMode::Client) {

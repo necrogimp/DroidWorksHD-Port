@@ -689,7 +689,7 @@ HRESULT WINAPI DW_DirectDrawEnumerateA(LPDDENUMCALLBACKA lpCallback, LPVOID lpCo
 // =========================================================================
 // DllMain
 // =========================================================================
-BOOL WINAPI DllMain(HMODULE hMod, DWORD reason, LPVOID) {
+BOOL WINAPI DllMain(HMODULE hMod, DWORD reason, LPVOID lpReserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
 
@@ -705,11 +705,16 @@ BOOL WINAPI DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         DWHD_InstallCrashHandler();
         DWHD::InstallEngineHooks();
     } else if (reason == DLL_PROCESS_DETACH) {
+        // Per Win32 DllMain spec: when lpReserved != nullptr (process is exiting), worker threads
+        // have already been terminated by ExitProcess while holding driver/CRT locks, so calling
+        // D3D11/DXGI Release() or WSACleanup() under the loader lock deadlocks in the background!
         DWHD::Watchdog_Stop();
-        DWHD::MP_Shutdown();
-        DWHD::DSound_Shutdown();
-        DWHD::AudioShutdown();
-        DWHD::ShutdownD3D11();
+        if (lpReserved == nullptr) {
+            DWHD::MP_Shutdown();
+            DWHD::DSound_Shutdown();
+            DWHD::AudioShutdown();
+            DWHD::ShutdownD3D11();
+        }
         DWHD_Log("DroidWorks HD shutting down cleanly (frames=%llu, fps=%.1f)",
                  (unsigned long long)DWHD::GetFrameCount(), DWHD::GetCurrentFPS());
     }

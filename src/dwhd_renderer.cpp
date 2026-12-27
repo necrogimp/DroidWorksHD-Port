@@ -453,6 +453,15 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             }
             break;
 
+        case WM_DESTROY:
+            // Tear down D3D11, audio & Co-op cleanly BEFORE ExitProcess acquires the DllMain
+            // loader lock (releasing D3D11/DXGI inside DLL_PROCESS_DETACH deadlocks GPU drivers!).
+            KillTimer(hwnd, 0xD00D);
+            Watchdog_Stop();
+            MP_Shutdown();
+            ShutdownD3D11();
+            break;
+
         case WM_ERASEBKGND:
             return 1;
     }
@@ -1446,8 +1455,10 @@ void On3DFlushFaces(const RDProcEntry* faces, uint32_t count, uint32_t renderOpt
         // Detect sky polygons (HorizonFaceToPlane sets textureMode=0; CeilingFaceToPlane in pulley.jkl
         // forces lightingMode=0 and writes unclipped sky-dome Z values that can be <= 0 or huge, which
         // otherwise clamp to zNear=0.005, occluding the whole room ahead with 1 solid yellow texel!).
-        bool isSkyOrAffine = (geo == 4 && f.textureMode == 0);
-        if (!isSkyOrAffine && geo == 4) {
+        // NOTE: do NOT use textureMode==0 (affine) as a sky criterion: droid/thing models are
+        // rasterized affine too, and pinning them to zFar made the player's droid invisible.
+        bool isSkyOrAffine = false;
+        if (geo == 4) {
             for (uint32_t vi = 0; vi < nv; ++vi) {
                 float rz = f.vertices[vi][2];
                 if (!isfinite(rz) || rz <= 0.001f || (f.lightingMode == 0 && rz >= 50.0f)) {

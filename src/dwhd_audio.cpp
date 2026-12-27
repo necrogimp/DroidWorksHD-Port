@@ -59,7 +59,8 @@ static bool OpenTrackWav(int trackNum, WavInfo& out) {
             if (fread(&out.wfx, 1, toRead, f) == toRead) {
                 gotFmt = true;
             }
-            if (sz > toRead) fseek(f, sz - toRead, SEEK_CUR);
+            if (sz > toRead) fseek(f, (long)(sz - toRead), SEEK_CUR);
+            if (sz & 1) fseek(f, 1, SEEK_CUR);
         } else if (memcmp(id, "data", 4) == 0) {
             out.dataStart = (uint32_t)ftell(f);
             out.dataSize = sz;
@@ -70,7 +71,8 @@ static bool OpenTrackWav(int trackNum, WavInfo& out) {
         }
     }
 
-    if (!gotFmt || !gotData || out.wfx.wFormatTag != WAVE_FORMAT_PCM || out.wfx.wBitsPerSample != 16) {
+    if (!gotFmt || !gotData || out.wfx.wFormatTag != WAVE_FORMAT_PCM || out.wfx.wBitsPerSample != 16 ||
+        out.wfx.nChannels == 0 || out.wfx.nSamplesPerSec == 0) {
         DWHD_Log("Audio: unsupported WAV format in %s", path);
         fclose(f);
         return false;

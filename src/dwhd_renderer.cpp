@@ -172,6 +172,7 @@ static uint64_t g_frameCount = 0;
 static double g_currentFps = 60.0;
 static LARGE_INTEGER g_fpsWindowStart = {};
 static uint64_t g_fpsWindowFrames = 0;
+static bool g_timerPeriodActive = false;
 
 // Screenshot request
 static char g_screenshotPath[MAX_PATH] = {0};
@@ -540,7 +541,10 @@ bool InitD3D11(HWND hwnd) {
     QueryPerformanceCounter(&g_lastPresentQpc);
     g_fpsWindowStart = g_lastPresentQpc;
     g_nextFrameTarget = (double)g_lastPresentQpc.QuadPart;
-    timeBeginPeriod(1);
+    if (!g_timerPeriodActive) {
+        timeBeginPeriod(1);
+        g_timerPeriodActive = true;
+    }
 
     DXGI_SWAP_CHAIN_DESC scd = {};
     scd.BufferCount = 2;
@@ -844,6 +848,10 @@ void InvalidateTextureCache() {
 static void ShutdownD3D11Internal(bool forRecovery, bool skipFlush) {
     if (!forRecovery) {
         Watchdog_Stop();
+        if (g_timerPeriodActive) {
+            timeEndPeriod(1);
+            g_timerPeriodActive = false;
+        }
     }
     HudShutdown();
     if (g_ctx && !skipFlush) {
@@ -1523,18 +1531,21 @@ void On3DFlushFaces(const RDProcEntry* faces, uint32_t count, uint32_t renderOpt
                 }
             }
         } else if (translucent) {
-            DrawCall3D dc = {};
-            dc.srv = srv;
-            dc.startVert = (uint32_t)g_transVerts.size();
-            dc.numVerts = (nv - 2) * 3;
-            dc.translucent = true;
-            dc.zSort = f.z_min;
-            for (uint32_t k = 1; k + 1 < nv; ++k) {
-                g_transVerts.push_back(poly[0]);
-                g_transVerts.push_back(poly[k]);
-                g_transVerts.push_back(poly[k + 1]);
+            uint32_t triVerts = (nv - 2) * 3;
+            if (g_transVerts.size() + triVerts <= MAX_BATCH_VERTS * 4) {
+                DrawCall3D dc = {};
+                dc.srv = srv;
+                dc.startVert = (uint32_t)g_transVerts.size();
+                dc.numVerts = triVerts;
+                dc.translucent = true;
+                dc.zSort = f.z_min;
+                for (uint32_t k = 1; k + 1 < nv; ++k) {
+                    g_transVerts.push_back(poly[0]);
+                    g_transVerts.push_back(poly[k]);
+                    g_transVerts.push_back(poly[k + 1]);
+                }
+                g_transDraws.push_back(dc);
             }
-            g_transDraws.push_back(dc);
         } else {
             if (srv != curSRV || g_vtxScratch.size() + (nv - 2) * 3 > MAX_BATCH_VERTS) {
                 if (!g_vtxScratch.empty()) {

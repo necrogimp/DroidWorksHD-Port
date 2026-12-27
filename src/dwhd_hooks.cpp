@@ -405,7 +405,8 @@ static HANDLE WINAPI Hook_CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, 
                                       LPSECURITY_ATTRIBUTES lpSec, DWORD dwDisp, DWORD dwFlags, HANDLE hTmpl) {
     char saveBuf[MAX_PATH];
     if (RedirectJoueurToPlayer(lpFileName, saveBuf, sizeof(saveBuf))) {
-        return g_origCreateFileA(saveBuf, dwDesiredAccess, dwShareMode, lpSec, dwDisp, dwFlags, hTmpl);
+        return g_origCreateFileA ? g_origCreateFileA(saveBuf, dwDesiredAccess, dwShareMode, lpSec, dwDisp, dwFlags, hTmpl)
+                                 : INVALID_HANDLE_VALUE;
     }
 
     if (g_langDir[0] && lpFileName && !(dwDesiredAccess & GENERIC_WRITE)) {
@@ -451,7 +452,7 @@ static HANDLE WINAPI Hook_CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, 
 static HANDLE WINAPI Hook_FindFirstFileA(LPCSTR lpFileName, LPWIN32_FIND_DATAA lpFindFileData) {
     char saveBuf[MAX_PATH];
     if (RedirectJoueurToPlayer(lpFileName, saveBuf, sizeof(saveBuf))) {
-        return g_origFindFirstFileA(saveBuf, lpFindFileData);
+        return g_origFindFirstFileA ? g_origFindFirstFileA(saveBuf, lpFindFileData) : INVALID_HANDLE_VALUE;
     }
     return g_origFindFirstFileA ? g_origFindFirstFileA(lpFileName, lpFindFileData) : INVALID_HANDLE_VALUE;
 }
@@ -459,7 +460,7 @@ static HANDLE WINAPI Hook_FindFirstFileA(LPCSTR lpFileName, LPWIN32_FIND_DATAA l
 static BOOL WINAPI Hook_CreateDirectoryA(LPCSTR lpPathName, LPSECURITY_ATTRIBUTES lpSec) {
     char saveBuf[MAX_PATH];
     if (RedirectJoueurToPlayer(lpPathName, saveBuf, sizeof(saveBuf))) {
-        return g_origCreateDirectoryA(saveBuf, lpSec);
+        return g_origCreateDirectoryA ? g_origCreateDirectoryA(saveBuf, lpSec) : FALSE;
     }
     return g_origCreateDirectoryA ? g_origCreateDirectoryA(lpPathName, lpSec) : FALSE;
 }
@@ -467,7 +468,7 @@ static BOOL WINAPI Hook_CreateDirectoryA(LPCSTR lpPathName, LPSECURITY_ATTRIBUTE
 static BOOL WINAPI Hook_RemoveDirectoryA(LPCSTR lpPathName) {
     char saveBuf[MAX_PATH];
     if (RedirectJoueurToPlayer(lpPathName, saveBuf, sizeof(saveBuf))) {
-        return g_origRemoveDirectoryA(saveBuf);
+        return g_origRemoveDirectoryA ? g_origRemoveDirectoryA(saveBuf) : FALSE;
     }
     return g_origRemoveDirectoryA ? g_origRemoveDirectoryA(lpPathName) : FALSE;
 }
@@ -475,7 +476,7 @@ static BOOL WINAPI Hook_RemoveDirectoryA(LPCSTR lpPathName) {
 static BOOL WINAPI Hook_DeleteFileA(LPCSTR lpFileName) {
     char saveBuf[MAX_PATH];
     if (RedirectJoueurToPlayer(lpFileName, saveBuf, sizeof(saveBuf))) {
-        return g_origDeleteFileA(saveBuf);
+        return g_origDeleteFileA ? g_origDeleteFileA(saveBuf) : FALSE;
     }
     return g_origDeleteFileA ? g_origDeleteFileA(lpFileName) : FALSE;
 }
@@ -577,7 +578,7 @@ void InstallEngineHooks() {
         g_trampolineFlush = BuildTrampoline(g_addr.rdCache_Flush, 5);
 
         bool ok1 = WriteJump5(g_addr.rdAdvanceFrame, (uintptr_t)&Hook_rdAdvanceFrame);
-        bool ok2 = WriteJump5(g_addr.rdCache_Flush,  (uintptr_t)&Hook_rdCache_Flush);
+        bool ok2 = g_trampolineFlush ? WriteJump5(g_addr.rdCache_Flush, (uintptr_t)&Hook_rdCache_Flush) : false;
         bool ok3 = WriteJump5(g_addr.rdFinishFrame,  (uintptr_t)&Hook_rdFinishFrame);
 
         bool ok4 = false;

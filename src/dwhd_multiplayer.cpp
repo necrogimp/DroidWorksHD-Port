@@ -283,6 +283,17 @@ static bool IsFinite9(const float m[9]) {
     return IsFinite3(&m[0]) && IsFinite3(&m[3]) && IsFinite3(&m[6]);
 }
 
+template <size_t DstN, size_t SrcN>
+static void CopyFixedStr(char (&dst)[DstN], const char (&src)[SrcN]) {
+    size_t maxLen = (DstN - 1 < SrcN) ? (DstN - 1) : SrcN;
+    size_t len = 0;
+    while (len < maxLen && src[len] != '\0') {
+        ++len;
+    }
+    if (len > 0) memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
 static float DistSq3(const float a[3], const float b[3]) {
     float dx = a[0] - b[0];
     float dy = a[1] - b[1];
@@ -1484,7 +1495,7 @@ static void PumpIncomingPackets(DWORD now) {
             case MP_PKT_DISCOVER: {
                 if (g_mode == MPMode::Host && n >= (int)sizeof(MPDiscoverPacket)) {
                     const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
-                    if (dp->playerName[0]) strncpy_s(g_peerName, dp->playerName, _TRUNCATE);
+                    if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
                     SendHelloPacket(MP_PKT_DISCOVER_ACK, from, now);
                 }
                 break;
@@ -1493,7 +1504,7 @@ static void PumpIncomingPackets(DWORD now) {
                 if (g_mode == MPMode::Client && n >= (int)sizeof(MPDiscoverPacket)) {
                     const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
                     SetPeerAddress(from);
-                    if (dp->playerName[0]) strncpy_s(g_peerName, dp->playerName, _TRUNCATE);
+                    if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
                     SendHelloPacket(MP_PKT_HELLO, from, now);
                     SetToast("Hote trouve sur le reseau (%s - %s)!", g_peerName, g_peerIPStr);
                 }
@@ -1505,7 +1516,7 @@ static void PumpIncomingPackets(DWORD now) {
                     bool wasConnected = g_connected;
                     g_byeQuarantineUntilMs = 0; // explicit (re)join handshake
                     SetPeerAddress(from);
-                    if (dp->playerName[0]) strncpy_s(g_peerName, dp->playerName, _TRUNCATE);
+                    if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
                     g_connected = true;
                     g_lastRxMs = now;
                     SendHelloPacket(MP_PKT_HELLO_ACK, from, now);
@@ -1520,7 +1531,7 @@ static void PumpIncomingPackets(DWORD now) {
                     const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
                     bool wasConnected = g_connected;
                     SetPeerAddress(from);
-                    if (dp->playerName[0]) strncpy_s(g_peerName, dp->playerName, _TRUNCATE);
+                    if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
                     g_connected = true;
                     g_lastRxMs = now;
                     if (!wasConnected) {
@@ -1540,10 +1551,10 @@ static void PumpIncomingPackets(DWORD now) {
                     }
                     g_connected = true;
                     g_lastRxMs = now;
-                    if (ps->playerName[0]) strncpy_s(g_peerName, ps->playerName, _TRUNCATE);
+                    if (ps->playerName[0]) CopyFixedStr(g_peerName, ps->playerName);
                     g_remoteInMission = (ps->inMission != 0);
                     g_remoteLevelHash = ps->levelHash;
-                    strncpy_s(g_remoteLevelName, ps->levelName, _TRUNCATE);
+                    CopyFixedStr(g_remoteLevelName, ps->levelName);
 
                     if (g_remoteInMission && IsFinite3(ps->pos) && IsFinite9(ps->lookMat)) {
                         memcpy(g_remoteTargetPos, ps->pos, sizeof(g_remoteTargetPos));

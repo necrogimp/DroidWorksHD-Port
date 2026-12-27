@@ -518,8 +518,8 @@ public:
 
         int w = (lpDDSurfaceDesc->dwFlags & DDSD_WIDTH) ? (int)lpDDSurfaceDesc->dwWidth : 640;
         int h = (lpDDSurfaceDesc->dwFlags & DDSD_HEIGHT) ? (int)lpDDSurfaceDesc->dwHeight : 480;
-        if (w <= 0) w = 640;
-        if (h <= 0) h = 480;
+        if (w <= 0 || w > 4096) w = 640;
+        if (h <= 0 || h > 4096) h = 480;
         DWSurface* surf = new DWSurface(w, h, caps | DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY, false, false);
         *lplpDDSurface = surf;
         return DD_OK;

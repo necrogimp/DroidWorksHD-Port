@@ -245,11 +245,13 @@ public:
 
     HRESULT STDMETHODCALLTYPE GetStatus(LPDWORD pdwStatus) override {
         if (!pdwStatus) return DSERR_INVALIDPARAM;
+        EnterCriticalSection(&g_mixCS);
         DWORD st = 0;
         if (m_playing) {
             st |= DSBSTATUS_PLAYING;
             if (m_looping) st |= DSBSTATUS_LOOPING;
         }
+        LeaveCriticalSection(&g_mixCS);
         *pdwStatus = st;
         return DS_OK;
     }
@@ -310,11 +312,17 @@ public:
 
     HRESULT STDMETHODCALLTYPE SetFormat(LPCWAVEFORMATEX pwfx) override {
         if (pwfx && m_pcm) {
+            EnterCriticalSection(&g_mixCS);
+            if (m_pcm.use_count() > 1) {
+                auto copy = std::make_shared<SharedPcmData>(*m_pcm);
+                m_pcm = copy;
+            }
             m_pcm->sampleRate = pwfx->nSamplesPerSec ? pwfx->nSamplesPerSec : 22050;
             m_pcm->channels = (pwfx->nChannels == 2) ? 2 : 1;
             m_pcm->bitsPerSample = (pwfx->wBitsPerSample == 8) ? 8 : 16;
             m_pcm->blockAlign = m_pcm->channels * (m_pcm->bitsPerSample / 8);
             m_curFreq = m_pcm->sampleRate;
+            LeaveCriticalSection(&g_mixCS);
         }
         return DS_OK;
     }
@@ -322,11 +330,14 @@ public:
     HRESULT STDMETHODCALLTYPE SetVolume(LONG lVolume) override {
         if (lVolume < -10000) lVolume = -10000;
         if (lVolume > 0) lVolume = 0;
-        m_volumeDb = lVolume;
         if (m_isPrimary) {
+            m_volumeDb = lVolume;
             g_masterGain.store(DsDbToGain(lVolume));
         } else {
+            EnterCriticalSection(&g_mixCS);
+            m_volumeDb = lVolume;
             RecomputeGains();
+            LeaveCriticalSection(&g_mixCS);
         }
         return DS_OK;
     }
@@ -334,12 +345,15 @@ public:
     HRESULT STDMETHODCALLTYPE SetPan(LONG lPan) override {
         if (lPan < -10000) lPan = -10000;
         if (lPan > 10000) lPan = 10000;
+        EnterCriticalSection(&g_mixCS);
         m_panDb = lPan;
         RecomputeGains();
+        LeaveCriticalSection(&g_mixCS);
         return DS_OK;
     }
 
     HRESULT STDMETHODCALLTYPE SetFrequency(DWORD dwFreq) override {
+        EnterCriticalSection(&g_mixCS);
         if (dwFreq == 0) {
             m_curFreq = m_pcm ? m_pcm->sampleRate : 22050;
         } else {
@@ -347,6 +361,7 @@ public:
             if (dwFreq > 100000) dwFreq = 100000;
             m_curFreq = dwFreq;
         }
+        LeaveCriticalSection(&g_mixCS);
         return DS_OK;
     }
 

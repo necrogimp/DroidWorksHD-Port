@@ -197,6 +197,7 @@ static DWORD WINAPI AudioThreadProc(LPVOID) {
                             curTrack++;
                             CloseTrackWav(curWav);
                             if (!OpenTrackWav(curTrack, curWav)) {
+                                endTrack = curTrack;
                                 break;
                             }
                             remain = curWav.dataSize;

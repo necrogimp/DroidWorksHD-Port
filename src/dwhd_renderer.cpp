@@ -48,6 +48,7 @@ static uint64_t g_primaryPresentCount = 0;
 static uint32_t g_presentFailCount = 0;
 static DWORD g_lastPresentFailLogTick = 0;
 static int g_deviceRecoverAttempts = 0;
+static DWORD g_lastRecoverSuccessTick = 0;
 static int g_gameplay3DLogCount = 0;
 
 static ID3D11Texture2D* g_tex2DPre = nullptr;
@@ -1707,6 +1708,40 @@ static void CheckExternalCaptureTrigger() {
     }
 }
 
+static void HandlePresentResult(HRESULT hrPres, bool inGameplay, const char* where) {
+    DWORD nowLog = GetTickCount();
+    if (SUCCEEDED(hrPres)) {
+        // After 30 seconds of clean frames post-recovery, re-arm the recovery budget
+        if (g_deviceRecoverAttempts > 0 && g_lastRecoverSuccessTick != 0 &&
+            (nowLog - g_lastRecoverSuccessTick) >= 30000) {
+            g_deviceRecoverAttempts = 0;
+            g_lastRecoverSuccessTick = 0;
+        }
+        return;
+    }
+
+    g_presentFailCount++;
+    if (g_presentFailCount <= 3 || (nowLog - g_lastPresentFailLogTick) >= 5000) {
+        g_lastPresentFailLogTick = nowLog;
+        HRESULT reason = g_dev ? g_dev->GetDeviceRemovedReason() : S_OK;
+        DWHD_Log("WARNING: %s SwapChain->Present failed #%u (hr=0x%08lX, removedReason=0x%08lX, inGameplay=%d, texCache=%u)",
+                 where, g_presentFailCount, (unsigned long)hrPres, (unsigned long)reason,
+                 (int)inGameplay, (unsigned)g_texCache.size());
+    }
+    if ((hrPres == DXGI_ERROR_DEVICE_REMOVED || hrPres == DXGI_ERROR_DEVICE_RESET) &&
+        g_deviceRecoverAttempts < 3 && g_hwnd) {
+        g_deviceRecoverAttempts++;
+        HWND savedHwnd = g_hwnd;
+        DWHD_Log("Attempting D3D11 device recovery #%d (skipFlush=1)...", g_deviceRecoverAttempts);
+        ShutdownD3D11Internal(true, true);
+        if (InitD3D11(savedHwnd)) {
+            DWHD_Log("D3D11 device recovery #%d SUCCEEDED!", g_deviceRecoverAttempts);
+            g_presentFailCount = 0;
+            g_lastRecoverSuccessTick = GetTickCount();
+        }
+    }
+}
+
 void PresentPrimaryIfDirty(bool force) {
     if (!g_dev || !g_ctx || !g_swap) return;
     DWORD now = GetTickCount();
@@ -1824,27 +1859,8 @@ void PresentPrimaryIfDirty(bool force) {
     // Present(0, 0) capped at 60Hz above so unfolding UI animations stay snappy and never stall!
     // Note: in D3D11, calling Flush() on a DEVICE_REMOVED Intel Iris Xe context deadlocks inside igd10um32xe.DLL!
     HRESULT hrPres = g_swap->Present((inGameplay && g_cfg.vsync) ? 1 : 0, 0);
-    if (FAILED(hrPres)) {
-        g_presentFailCount++;
-        DWORD nowLog = GetTickCount();
-        if (g_presentFailCount <= 3 || (nowLog - g_lastPresentFailLogTick) >= 5000) {
-            g_lastPresentFailLogTick = nowLog;
-            HRESULT reason = g_dev ? g_dev->GetDeviceRemovedReason() : S_OK;
-            DWHD_Log("WARNING: PresentPrimary SwapChain->Present failed #%u (hr=0x%08lX, removedReason=0x%08lX, inGameplay=%d, texCache=%u)",
-                     g_presentFailCount, (unsigned long)hrPres, (unsigned long)reason, (int)inGameplay, (unsigned)g_texCache.size());
-        }
-        if ((hrPres == DXGI_ERROR_DEVICE_REMOVED || hrPres == DXGI_ERROR_DEVICE_RESET) &&
-            g_deviceRecoverAttempts < 3 && g_hwnd) {
-            g_deviceRecoverAttempts++;
-            HWND savedHwnd = g_hwnd;
-            DWHD_Log("Attempting D3D11 device recovery #%d (skipFlush=1)...", g_deviceRecoverAttempts);
-            ShutdownD3D11Internal(true, true);
-            if (InitD3D11(savedHwnd)) {
-                DWHD_Log("D3D11 device recovery #%d SUCCEEDED!", g_deviceRecoverAttempts);
-                g_presentFailCount = 0;
-            }
-        }
-    } else if (inGameplay) {
+    HandlePresentResult(hrPres, inGameplay, "PresentPrimary");
+    if (SUCCEEDED(hrPres) && inGameplay) {
         PaceFrame60FPS();
     }
     g_lastPrimaryPresentTick = GetTickCount();
@@ -1962,7 +1978,8 @@ void PresentFrame() {
     }
 
     // Present (VSync or immediate) + precision 60 FPS pacing
-    g_swap->Present(g_cfg.vsync ? 1 : 0, 0);
+    HRESULT hrPres = g_swap->Present(g_cfg.vsync ? 1 : 0, 0);
+    HandlePresentResult(hrPres, g_has3DThisFrame, "PresentFrame");
     PaceFrame60FPS();
 
     // Reset per-frame 3D flag

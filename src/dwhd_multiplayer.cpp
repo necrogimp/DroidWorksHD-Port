@@ -173,6 +173,7 @@ static uint32_t     g_cogEventsRx = 0;
 static bool         g_applyingRemoteDoor = false;
 static bool         g_applyingRemoteCog = false;
 static int          g_suppressedRemoteFreezes = 0;
+static DWORD        g_suppressedRemoteFreezeMs = 0;
 
 struct DedupKey {
     int32_t a, b, c;
@@ -276,6 +277,10 @@ static void OrthonormalizeMat3(float m[9]) {
 static bool IsFinite3(const float v[3]) {
     return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]) &&
            fabsf(v[0]) < 10000.0f && fabsf(v[1]) < 10000.0f && fabsf(v[2]) < 10000.0f;
+}
+
+static bool IsFinite9(const float m[9]) {
+    return IsFinite3(&m[0]) && IsFinite3(&m[3]) && IsFinite3(&m[6]);
 }
 
 static float DistSq3(const float a[3], const float b[3]) {
@@ -447,10 +452,26 @@ static void RestoreRawAssetLoaders(const SavedAssetLoaders& s) {
 #endif
 }
 
+static DWORD g_lastFreeExcCode = 0;
+static uintptr_t g_lastFreeExcAddr = 0;
+
+static int RecordFreeException(EXCEPTION_POINTERS* ep) {
+    if (ep && ep->ExceptionRecord) {
+        g_lastFreeExcCode = ep->ExceptionRecord->ExceptionCode;
+        g_lastFreeExcAddr = (uintptr_t)ep->ExceptionRecord->ExceptionAddress;
+    } else {
+        g_lastFreeExcCode = 0;
+        g_lastFreeExcAddr = 0;
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 static void FreeRemoteCustomModelSafe() {
 #ifndef DWHD_MP_HEADLESS_TEST
     SavedAssetLoaders savedL = DetachRawAssetLoaders();
     int step = 0;
+    g_lastFreeExcCode = 0;
+    g_lastFreeExcAddr = 0;
     __try {
         if (g_remoteStatsValid) {
             step = 1;
@@ -466,8 +487,9 @@ static void FreeRemoteCustomModelSafe() {
             }
             g_remotePartNodes.pSentinel = nullptr;
         }
-    } __except(EXCEPTION_EXECUTE_HANDLER) {
-        DWHD_Log("MP: Exception freeing remote custom droid model at step=%d (safely caught)", step);
+    } __except(RecordFreeException(GetExceptionInformation())) {
+        DWHD_Log("MP: Exception freeing remote custom droid model at step=%d code=0x%08lX addr=0x%08lX (safely caught)",
+                 step, (unsigned long)g_lastFreeExcCode, (unsigned long)g_lastFreeExcAddr);
         g_remoteStatsValid = false;
         g_remotePartNodes.pSentinel = nullptr;
     }
@@ -579,13 +601,13 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         }
 
         // 5. Commit atomically: ONLY NOW detach the old model and swap in the verified new model!
-        // Note: restore Sith loaders after FreeRemoteCustomModelSafe
+        // Keep raw asset loaders detached while freeing the previous custom model.
+        step = 5;
+        FreeRemoteCustomModelSafe();
         RestoreRawAssetLoaders(savedL);
         savedL.active = false;
 
-        step = 5;
         ((void(__cdecl*)(void*))g_addr.fnRdThingFreeEntry)(g_remoteThing + 0xC4);
-        FreeRemoteCustomModelSafe();
 
         memcpy(g_remoteStatsBuf, newStatsBuf, sizeof(g_remoteStatsBuf));
         g_remoteStatsValid = true;
@@ -597,10 +619,14 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         ((void(__cdecl*)(void*, void*))g_addr.fnRdThingSetModel3)(g_remoteThing + 0xC4, pModel);
         ThingAnimClass(g_remoteThing) = g_remoteStatsBuf + 0x104;
 
-        void* pPuppet = GameHeapAlloc(0x24);
-        if (pPuppet) {
-            memset(pPuppet, 0, 0x24);
-            ThingSithPuppet(g_remoteThing) = (uint8_t*)pPuppet;
+        if (!ThingSithPuppet(g_remoteThing)) {
+            void* pPuppet = GameHeapAlloc(0x24);
+            if (pPuppet) {
+                memset(pPuppet, 0, 0x24);
+                ThingSithPuppet(g_remoteThing) = (uint8_t*)pPuppet;
+            }
+        } else {
+            memset(ThingSithPuppet(g_remoteThing), 0, 0x24);
         }
         if (!ThingRdPuppet(g_remoteThing)) {
             ((void(__cdecl*)(void*))g_addr.fnRdPuppetNew)(g_remoteThing + 0xC4);
@@ -660,6 +686,8 @@ static void BroadcastLocalDroidIfNeeded(DWORD now) {
                 DWHD_Log("MP: Captured local custom droid blueprint (%u bytes, hash=0x%08X)",
                          g_localDroidSize, g_localDroidHash);
             }
+        } else {
+            DeleteFileA(tmpPath);
         }
     }
 
@@ -1136,7 +1164,7 @@ static void ApplyRemoteObjDelta(const MPObjDeltaPacket& pkt, DWORD now) {
         for (uint8_t k = 0; k < pkt.count; ++k) {
             const MPSyncObjEntry& e = pkt.entries[k];
             if (e.thingIdx < 0 || e.thingIdx > maxIdx) continue;
-            if (!IsFinite3(e.pos)) continue;
+            if (!IsFinite3(e.pos) || !IsFinite9(e.lookMat)) continue;
 
             uint8_t* t = things + (size_t)e.thingIdx * SITH_THING_STRIDE;
             if (!IsSyncableDynamicThing(t, localPlayer)) continue;
@@ -1248,6 +1276,7 @@ static void ApplyRemoteCogEvent(const MPCogEventPacket& pkt, DWORD now) {
 bool MP_ShouldSuppressRemoteFreeze() {
     if (g_applyingRemoteCog) {
         g_suppressedRemoteFreezes++;
+        g_suppressedRemoteFreezeMs = GetTickCount();
         DWHD_Log("MP: Suppressed dwFreezePlayer() from 2eme joueur's COG (local player stays free to move! pending=%d)",
                  g_suppressedRemoteFreezes);
         return true;
@@ -1257,6 +1286,10 @@ bool MP_ShouldSuppressRemoteFreeze() {
 
 bool MP_ConsumeSuppressedRemoteUnfreeze() {
     if (g_suppressedRemoteFreezes > 0) {
+        if ((GetTickCount() - g_suppressedRemoteFreezeMs) > 5000) {
+            g_suppressedRemoteFreezes = 0;
+            return false;
+        }
         g_suppressedRemoteFreezes--;
         return true;
     }
@@ -1440,7 +1473,7 @@ static void PumpIncomingPackets(DWORD now) {
         if (hdr->magic != MP_MAGIC || hdr->version != MP_PROTO_VER) continue;
 
         g_lastEchoPeerTs = hdr->timestampMs;
-        if (hdr->echoTimestampMs != 0 && now >= hdr->echoTimestampMs) {
+        if (hdr->echoTimestampMs != 0 && (int32_t)(now - hdr->echoTimestampMs) >= 0) {
             DWORD rtt = now - hdr->echoTimestampMs;
             if (rtt < 5000) {
                 g_pingMs = (g_pingMs == 0) ? (int)rtt : (g_pingMs * 3 + (int)rtt) / 4;
@@ -1512,7 +1545,7 @@ static void PumpIncomingPackets(DWORD now) {
                     g_remoteLevelHash = ps->levelHash;
                     strncpy_s(g_remoteLevelName, ps->levelName, _TRUNCATE);
 
-                    if (g_remoteInMission && IsFinite3(ps->pos)) {
+                    if (g_remoteInMission && IsFinite3(ps->pos) && IsFinite9(ps->lookMat)) {
                         memcpy(g_remoteTargetPos, ps->pos, sizeof(g_remoteTargetPos));
                         memcpy(g_remoteTargetMat, ps->lookMat, sizeof(g_remoteTargetMat));
                         OrthonormalizeMat3(g_remoteTargetMat);
@@ -1542,8 +1575,11 @@ static void PumpIncomingPackets(DWORD now) {
             case MP_PKT_OBJ_DELTA: {
                 if (n >= (int)offsetof(MPObjDeltaPacket, entries)) {
                     const MPObjDeltaPacket* op = (const MPObjDeltaPacket*)buf;
-                    g_lastRxMs = now;
-                    ApplyRemoteObjDelta(*op, now);
+                    if (op->count <= MP_MAX_SYNC_OBJ &&
+                        n >= (int)(offsetof(MPObjDeltaPacket, entries) + (size_t)op->count * sizeof(MPSyncObjEntry))) {
+                        g_lastRxMs = now;
+                        ApplyRemoteObjDelta(*op, now);
+                    }
                 }
                 break;
             }
@@ -1566,8 +1602,11 @@ static void PumpIncomingPackets(DWORD now) {
             case MP_PKT_DROID_DATA: {
                 if (n >= (int)offsetof(MPDroidDataPacket, data)) {
                     const MPDroidDataPacket* dd = (const MPDroidDataPacket*)buf;
-                    g_lastRxMs = now;
-                    HandleRemoteDroidChunk(*dd);
+                    if (dd->chunkSize > 0 && dd->chunkSize <= MP_DROID_CHUNK_SZ &&
+                        n >= (int)(offsetof(MPDroidDataPacket, data) + dd->chunkSize)) {
+                        g_lastRxMs = now;
+                        HandleRemoteDroidChunk(*dd);
+                    }
                 }
                 break;
             }
@@ -1874,7 +1913,7 @@ void MP_ToggleHud() {
 void MP_GetHudSnapshot(MPHudSnapshot& out) {
     memset(&out, 0, sizeof(out));
     DWORD now = GetTickCount();
-    bool hasToast = (g_toastMsg[0] != 0 && now < g_toastExpireMs);
+    bool hasToast = (g_toastMsg[0] != 0 && (int32_t)(g_toastExpireMs - now) > 0);
 
     out.mode = g_mode;
     out.visible = (g_mode != MPMode::Off && g_hudEnabled) || hasToast;

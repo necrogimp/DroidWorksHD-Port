@@ -128,6 +128,10 @@ void DWHD_InitPathsAndConfig(HMODULE hMod) {
     g_cfg.mpShowHud      = GetPrivateProfileIntA("Multiplayer", "ShowHUD", 1, iniPath) != 0;
     g_cfg.mpSyncObjects  = GetPrivateProfileIntA("Multiplayer", "SyncObjects", 1, iniPath) != 0;
     GetPrivateProfileStringA("Multiplayer", "UseSteamSpacewar", "ask", g_cfg.mpUseSteam, sizeof(g_cfg.mpUseSteam), iniPath);
+    GetPrivateProfileStringA("Multiplayer", "Transport", "udp", g_cfg.mpTransport, sizeof(g_cfg.mpTransport), iniPath);
+    GetPrivateProfileStringA("Multiplayer", "PurrNetRoom", "DroidWorks-Coop", g_cfg.mpPurrRoom, sizeof(g_cfg.mpPurrRoom), iniPath);
+    GetPrivateProfileStringA("Multiplayer", "PurrNetRegion", "france", g_cfg.mpPurrRegion, sizeof(g_cfg.mpPurrRegion), iniPath);
+    GetPrivateProfileStringA("Multiplayer", "PurrNetServer", "https://purrtransport.purrservers.com", g_cfg.mpPurrServer, sizeof(g_cfg.mpPurrServer), iniPath);
 
     if (g_cfg.width < 640) g_cfg.width = 1920;
     if (g_cfg.height < 480) g_cfg.height = 1080;

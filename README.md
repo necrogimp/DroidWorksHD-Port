@@ -15,10 +15,10 @@ Compatible automatiquement avec les installations originales **Française (`v1.0
 - **Stabilisation physique (`FixSlopes=1`)** : verrouillage 60 FPS précis + plafonnement de `sithTime_deltaMs <= 50 ms` (`dwhd_hooks.cpp`).
 - **Détection automatique FR / EN** (`dwhd_updater.cpp` / `dwhd_launcher.cpp`) : lit l'en-tête PE (`TimeDateStamp`) de `DroidWorks.exe` sans sélecteur de langue.
 - **Vérification de mises à jour GitHub** : l'installateur et le lanceur interrogent automatiquement l'API GitHub Releases (`necrogimp/DroidWorksHD-Port`) en arrière-plan et affichent un bouton de téléchargement lorsqu'une nouvelle version est publiée.
-- **Mode Multijoueur Co-op 2 joueurs (UDP + Steam Spacewar optionnel)** (`dwhd_multiplayer.cpp` + `dwhd_steam.cpp` + bandeau HUD D3D11 `dwhd_hud.cpp`) :
-  - Au lancement de `DroidWorks.exe`, une boîte de dialogue demande si vous souhaitez utiliser **Steam (Spacewar / AppID 480)** pour le multijoueur (bouton par défaut : **Non**, afin de ne jamais polluer Steam en solo ou en LAN).
-  - Si vous choisissez **Oui** (avec `steam_api.dll` 32-bit présent dans le dossier du jeu), le jeu utilise Steam P2P pour découvrir et rejoindre vos amis Steam jouant à Spacewar sans redirection de ports.
-  - Si vous choisissez **Non**, `steam_api.dll` n'est pas chargée et le jeu fonctionne en solo ou en UDP LAN/IP direct (`F5` / `F6` / `F8`).
+- **Mode Multijoueur Co-op 2 joueurs (UDP + PurrNet Relay + Steam Spacewar optionnel)** (`dwhd_multiplayer.cpp`, `dwhd_purrnet.cpp`, `dwhd_steam.cpp`, `dwhd_hud.cpp`) :
+  - **UDP (LAN / IP direct)** : mode par défaut, auto-découverte LAN (`F5` / `F6` / `F8`), ne touche à aucun service externe.
+  - **PurrNet Relay ([purrnet.dev](https://purrnet.dev/))** : relais Internet gratuit via WebSocket sécurisé (`purrtransport.purrservers.com`, serveur France par défaut) — entrez simplement le même **nom de salon** (`PurrNetRoom`) des deux côtés, sans redirection de ports, sans VPN et sans Steam !
+  - **Steam (Spacewar / AppID 480)** : optionnel (case dédiée dans le lanceur ou boîte de dialogue au lancement direct de `DroidWorks.exe` avec **Non** par défaut pour ne jamais polluer Steam). Nécessite `steam_api.dll` (32-bit) dans le dossier du jeu.
 - **Watchdog anti-freeze intégré** (`dwhd_watchdog.cpp`) : capture automatiquement l'adresse `EIP`, les registres et la pile d'appels dans `DroidWorksHD.log` si le thread principal se bloque plus de 2 secondes.
 
 ## Arborescence

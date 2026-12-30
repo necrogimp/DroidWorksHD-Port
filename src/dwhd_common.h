@@ -30,6 +30,10 @@ struct DWHDConfig {
     bool mpShowHud = true;           // F9 toggle
     bool mpSyncObjects = true;       // Sync pushable crates, doors, platforms
     char mpUseSteam[16] = "ask";     // "ask" (prompt at launch), "yes"/"1", "no"/"0"
+    char mpTransport[16] = "udp";    // "udp" (LAN/IP), "purrnet" (PurrNet Relay), "steam" (Spacewar)
+    char mpPurrRoom[64] = "DroidWorks-Coop";
+    char mpPurrRegion[32] = "france";
+    char mpPurrServer[128] = "https://purrtransport.purrservers.com";
 };
 
 extern DWHDConfig g_cfg;

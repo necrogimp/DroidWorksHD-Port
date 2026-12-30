@@ -12,6 +12,7 @@
 #include "dwhd_hooks.h"
 #ifndef DWHD_MP_HEADLESS_TEST
 #include "dwhd_steam.h"
+#include "dwhd_purrnet.h"
 #endif
 #include <math.h>
 #include <string.h>
@@ -105,6 +106,7 @@ static uint32_t     g_txSeq = 0;
 
 static bool         g_hasPeerAddr = false;
 static bool         g_peerIsSteam = false;
+static bool         g_peerIsPurrNet = false;
 static uint64_t     g_peerSteamId = 0;
 static sockaddr_in  g_peerAddr = {};
 static char         g_peerIPStr[32] = "";
@@ -316,6 +318,10 @@ static void CloseSocket() {
 static void SendRawPacket(const void* data, int len, const sockaddr_in& to) {
     if (!data || len <= 0) return;
 #ifndef DWHD_MP_HEADLESS_TEST
+    if (g_peerIsPurrNet && (&to == &g_peerAddr)) {
+        PurrNet_Send(data, len);
+        return;
+    }
     if (g_peerIsSteam && g_peerSteamId != 0 && (&to == &g_peerAddr)) {
         Steam_SendP2P(g_peerSteamId, data, len, false);
         return;
@@ -1422,6 +1428,7 @@ void MP_OnLocalCogMessage(void* cog, int msgId, int senderType, int senderIdx,
 // =========================================================================
 static void SetPeerAddress(const sockaddr_in& from) {
     g_peerIsSteam = false;
+    g_peerIsPurrNet = false;
     g_peerSteamId = 0;
     g_peerAddr = from;
     g_hasPeerAddr = true;
@@ -1432,9 +1439,31 @@ static void SetPeerAddress(const sockaddr_in& from) {
 #ifndef DWHD_MP_HEADLESS_TEST
 static void SetPeerSteam(uint64_t steamId) {
     g_peerIsSteam = true;
+    g_peerIsPurrNet = false;
     g_peerSteamId = steamId;
     g_hasPeerAddr = true;
     strncpy_s(g_peerIPStr, "Steam P2P", _TRUNCATE);
+}
+
+static void SetPeerPurrNet() {
+    g_peerIsSteam = false;
+    g_peerIsPurrNet = true;
+    g_peerSteamId = 0;
+    g_hasPeerAddr = true;
+    strncpy_s(g_peerIPStr, "PurrNet", _TRUNCATE);
+}
+
+static void SendHelloPacketPurrNet(MPPacketType type, DWORD now) {
+    MPDiscoverPacket pkt = {};
+    pkt.hdr.magic = MP_MAGIC;
+    pkt.hdr.version = MP_PROTO_VER;
+    pkt.hdr.type = (uint8_t)type;
+    pkt.hdr.seq = ++g_txSeq;
+    pkt.hdr.timestampMs = now;
+    pkt.hdr.echoTimestampMs = g_lastEchoPeerTs;
+    strncpy_s(pkt.playerName, g_cfg.mpPlayerName, _TRUNCATE);
+    strncpy_s(pkt.levelName, g_localLevelName, _TRUNCATE);
+    PurrNet_Send(&pkt, sizeof(pkt));
 }
 
 static void SendHelloPacketSteam(MPPacketType type, uint64_t steamId, DWORD now) {
@@ -1466,7 +1495,7 @@ static void SendHelloPacket(MPPacketType type, const sockaddr_in& to, DWORD now)
 
 static void SendPlayerStatePacket(DWORD now) {
     if (!g_hasPeerAddr) return;
-    if (!g_peerIsSteam && g_sock == INVALID_SOCKET) return;
+    if (!g_peerIsSteam && !g_peerIsPurrNet && g_sock == INVALID_SOCKET) return;
 
     MPPlayerStatePacket pkt = {};
     pkt.hdr.magic = MP_MAGIC;
@@ -1506,7 +1535,7 @@ static void SendPlayerStatePacket(DWORD now) {
     SendRawPacket(&pkt, sizeof(pkt), g_peerAddr);
 }
 
-static void HandleIncomingPacket(const uint8_t* buf, int n, bool fromSteam, uint64_t steamId, const sockaddr_in& from, DWORD now) {
+static void HandleIncomingPacket(const uint8_t* buf, int n, int transportKind, uint64_t steamId, const sockaddr_in& from, DWORD now) {
     if (n < (int)sizeof(MPPacketHeader)) return;
 
     const MPPacketHeader* hdr = (const MPPacketHeader*)buf;
@@ -1522,13 +1551,15 @@ static void HandleIncomingPacket(const uint8_t* buf, int n, bool fromSteam, uint
 
     auto bindPeer = [&]() {
 #ifndef DWHD_MP_HEADLESS_TEST
-        if (fromSteam) { SetPeerSteam(steamId); return; }
+        if (transportKind == 1) { SetPeerSteam(steamId); return; }
+        if (transportKind == 2) { SetPeerPurrNet(); return; }
 #endif
         SetPeerAddress(from);
     };
     auto replyHello = [&](MPPacketType t) {
 #ifndef DWHD_MP_HEADLESS_TEST
-        if (fromSteam) { SendHelloPacketSteam(t, steamId, now); return; }
+        if (transportKind == 1) { SendHelloPacketSteam(t, steamId, now); return; }
+        if (transportKind == 2) { SendHelloPacketPurrNet(t, now); return; }
 #endif
         SendHelloPacket(t, from, now);
     };
@@ -1693,7 +1724,7 @@ static void PumpIncomingPackets(DWORD now) {
             int fromLen = sizeof(from);
             int n = recvfrom(g_sock, (char*)buf, sizeof(buf), 0, (sockaddr*)&from, &fromLen);
             if (n <= 0) break;
-            HandleIncomingPacket(buf, n, false, 0, from, now);
+            HandleIncomingPacket(buf, n, 0, 0, from, now);
         }
     }
 #ifndef DWHD_MP_HEADLESS_TEST
@@ -1703,7 +1734,15 @@ static void PumpIncomingPackets(DWORD now) {
             uint64_t senderId = 0;
             int n = Steam_ReadP2P(buf, sizeof(buf), senderId);
             if (n <= 0) break;
-            HandleIncomingPacket(buf, n, true, senderId, dummy, now);
+            HandleIncomingPacket(buf, n, 1, senderId, dummy, now);
+        }
+    }
+    if (PurrNet_IsRunning()) {
+        sockaddr_in dummy = {};
+        for (int iter = 0; iter < 64; ++iter) {
+            int n = PurrNet_PopPacket(buf, sizeof(buf));
+            if (n <= 0) break;
+            HandleIncomingPacket(buf, n, 2, 0, dummy, now);
         }
     }
 #endif
@@ -1718,7 +1757,7 @@ void MP_PollNetworkOnly() {
     if (g_mode == MPMode::Off) return;
     if (g_sock == INVALID_SOCKET
 #ifndef DWHD_MP_HEADLESS_TEST
-        && !Steam_IsActive()
+        && !Steam_IsActive() && !PurrNet_IsRunning()
 #endif
     ) return;
     DWORD now = GetTickCount();
@@ -1738,6 +1777,12 @@ void MP_PollNetworkOnly() {
     if (g_mode == MPMode::Client && !g_connected) {
         if ((now - g_lastDiscoverTxMs) >= 500) {
             g_lastDiscoverTxMs = now;
+#ifndef DWHD_MP_HEADLESS_TEST
+            if (PurrNet_IsAuthenticated()) {
+                SetPeerPurrNet();
+                SendHelloPacketPurrNet(MP_PKT_HELLO, now);
+            } else
+#endif
             if (_stricmp(g_cfg.mpHostIP, "auto") == 0 || g_cfg.mpHostIP[0] == 0) {
                 // LAN broadcast auto-discovery!
                 sockaddr_in bcast = {};
@@ -1905,10 +1950,14 @@ static void StopMultiplayer(bool showToast) {
     }
     DestroyRemoteDroidSafe();
     CloseSocket();
+#ifndef DWHD_MP_HEADLESS_TEST
+    PurrNet_Stop();
+#endif
     g_mode = MPMode::Off;
     g_connected = false;
     g_hasPeerAddr = false;
     g_peerIsSteam = false;
+    g_peerIsPurrNet = false;
     g_peerSteamId = 0;
     g_remoteInMission = false;
     g_remotePoseValid = false;
@@ -1921,6 +1970,15 @@ static void StopMultiplayer(bool showToast) {
 
 static bool StartHost() {
     StopMultiplayer(false);
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (_stricmp(g_cfg.mpTransport, "purrnet") == 0) {
+        g_mode = MPMode::Host;
+        g_hudEnabled = true;
+        PurrNet_StartHost(g_cfg.mpPurrServer, g_cfg.mpPurrRegion, g_cfg.mpPurrRoom);
+        SetToast("PurrNet Relay : creation salon '%s' (%s)...", g_cfg.mpPurrRoom, g_cfg.mpPurrRegion);
+        return true;
+    }
+#endif
     if (!OpenUdpSocket(true, g_cfg.mpPort)) {
         SetToast("Erreur: impossible d'ouvrir le port UDP %d!", g_cfg.mpPort);
         return false;
@@ -1933,6 +1991,16 @@ static bool StartHost() {
 
 static bool StartClient() {
     StopMultiplayer(false);
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (_stricmp(g_cfg.mpTransport, "purrnet") == 0) {
+        g_mode = MPMode::Client;
+        g_hudEnabled = true;
+        g_lastDiscoverTxMs = 0;
+        PurrNet_StartClient(g_cfg.mpPurrServer, g_cfg.mpPurrRoom);
+        SetToast("PurrNet Relay : connexion au salon '%s'...", g_cfg.mpPurrRoom);
+        return true;
+    }
+#endif
     if (!OpenUdpSocket(false, 0)) {
         SetToast("Erreur: impossible de creer la socket UDP!");
         return false;

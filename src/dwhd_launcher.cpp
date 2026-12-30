@@ -18,10 +18,13 @@ enum ControlId {
     ID_RADIO_SOLO   = 201,
     ID_RADIO_HOST   = 202,
     ID_RADIO_JOIN   = 203,
+    ID_RADIO_TR_UDP = 211,
+    ID_RADIO_TR_PUR = 212,
+    ID_RADIO_TR_STM = 213,
     ID_EDIT_NAME    = 301,
     ID_EDIT_IP      = 302,
-    ID_CHK_WINDOWED = 303,
-    ID_CHK_STEAM    = 304
+    ID_EDIT_ROOM    = 305,
+    ID_CHK_WINDOWED = 303
 };
 
 static char g_dir[MAX_PATH] = {0};
@@ -41,10 +44,13 @@ static HFONT g_fontSmall = nullptr;
 static HWND g_hRadioSolo = nullptr;
 static HWND g_hRadioHost = nullptr;
 static HWND g_hRadioJoin = nullptr;
+static HWND g_hRadioTrUdp = nullptr;
+static HWND g_hRadioTrPurr = nullptr;
+static HWND g_hRadioTrSteam = nullptr;
 static HWND g_hEditName = nullptr;
 static HWND g_hEditIP = nullptr;
+static HWND g_hEditRoom = nullptr;
 static HWND g_hChkWin = nullptr;
-static HWND g_hChkSteam = nullptr;
 static HWND g_hStatusUpdate = nullptr;
 static HWND g_hBtnUpdate = nullptr;
 
@@ -100,6 +106,15 @@ static void SaveSettingsToIni() {
     GetWindowTextA(g_hEditIP, ipBuf, sizeof(ipBuf));
     if (ipBuf[0]) WritePrivateProfileStringA("Multiplayer", "HostIP", ipBuf, g_ini);
 
+    const char* trMode = "udp";
+    if (SendMessageA(g_hRadioTrPurr, BM_GETCHECK, 0, 0) == BST_CHECKED) trMode = "purrnet";
+    else if (SendMessageA(g_hRadioTrSteam, BM_GETCHECK, 0, 0) == BST_CHECKED) trMode = "steam";
+    WritePrivateProfileStringA("Multiplayer", "Transport", trMode, g_ini);
+
+    char roomBuf[64] = {0};
+    GetWindowTextA(g_hEditRoom, roomBuf, sizeof(roomBuf));
+    if (roomBuf[0]) WritePrivateProfileStringA("Multiplayer", "PurrNetRoom", roomBuf, g_ini);
+
     bool winMode = (SendMessageA(g_hChkWin, BM_GETCHECK, 0, 0) == BST_CHECKED);
     WritePrivateProfileStringA("Display", "Windowed", winMode ? "1" : "0", g_ini);
 }
@@ -117,8 +132,8 @@ static void LaunchGame(HWND hwnd) {
     }
 
     // Pass Steam Spacewar opt-in choice to DroidWorks.exe for this session only
-    // (avoids double prompt when launched from the launcher, and keeps Steam untouched when unchecked)
-    bool useSteam = (SendMessageA(g_hChkSteam, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    // (only enabled if the user explicitly picked Steam Spacewar)
+    bool useSteam = (SendMessageA(g_hRadioTrSteam, BM_GETCHECK, 0, 0) == BST_CHECKED);
     SetEnvironmentVariableA("DWHD_STEAM_CHOICE", useSteam ? "1" : "0");
 
     STARTUPINFOA si = {};
@@ -211,42 +226,59 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                                         300, 195, 152, 24, hwnd, (HMENU)ID_EDIT_IP, nullptr, nullptr);
             SendMessageA(g_hEditIP, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
+            // Transport selection (UDP LAN/IP vs PurrNet Relay vs Steam Spacewar)
+            mkLabel(g_isFrench ? "Reseau Co-op :" : "Co-op network:", 28, 226, 120, 20, g_fontBold);
+            g_hRadioTrUdp = CreateWindowA("BUTTON", "UDP (LAN/IP)",
+                                          WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP,
+                                          28, 248, 118, 22, hwnd, (HMENU)ID_RADIO_TR_UDP, nullptr, nullptr);
+            g_hRadioTrPurr = CreateWindowA("BUTTON", "PurrNet (purrnet.dev)",
+                                           WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
+                                           150, 248, 166, 22, hwnd, (HMENU)ID_RADIO_TR_PUR, nullptr, nullptr);
+            g_hRadioTrSteam = CreateWindowA("BUTTON", "Steam (Spacewar)",
+                                            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
+                                            320, 248, 140, 22, hwnd, (HMENU)ID_RADIO_TR_STM, nullptr, nullptr);
+            SendMessageA(g_hRadioTrUdp, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
+            SendMessageA(g_hRadioTrPurr, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
+            SendMessageA(g_hRadioTrSteam, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
+
+            mkLabel(g_isFrench ? "Salon PurrNet :" : "PurrNet Room:", 28, 278, 102, 22, g_fontNormal);
+            g_hEditRoom = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "DroidWorks-Coop",
+                                          WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                          134, 275, 318, 24, hwnd, (HMENU)ID_EDIT_ROOM, nullptr, nullptr);
+            SendMessageA(g_hEditRoom, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+
             g_hChkWin = CreateWindowA("BUTTON",
                                       g_isFrench
                                           ? "Mode fenetre (sinon plein ecran 1080p sans bordure)"
                                           : "Windowed mode (otherwise borderless 1080p fullscreen)",
                                       WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                      28, 228, 420, 22, hwnd, (HMENU)ID_CHK_WINDOWED, nullptr, nullptr);
+                                      28, 308, 420, 22, hwnd, (HMENU)ID_CHK_WINDOWED, nullptr, nullptr);
             SendMessageA(g_hChkWin, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
-
-            g_hChkSteam = CreateWindowA("BUTTON",
-                                        g_isFrench
-                                            ? "Utiliser Steam (Spacewar) pour le Co-op (decoche = ne touche pas Steam)"
-                                            : "Use Steam (Spacewar) for Co-op (unchecked = never touches Steam)",
-                                        WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                        28, 252, 430, 22, hwnd, (HMENU)ID_CHK_STEAM, nullptr, nullptr);
-            SendMessageA(g_hChkSteam, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
             mkLabel(g_isFrench
                         ? "En jeu : F5 Heberger | F6 Rejoindre | F8 TP 2eme joueur | F9 HUD | F12 Capture"
                         : "In-game: F5 Host | F6 Join | F8 TP Player 2 | F9 HUD | F12 Screenshot",
-                    16, 282, 448, 20, g_fontSmall, SS_CENTER);
+                    16, 336, 448, 20, g_fontSmall, SS_CENTER);
 
             // Update status bar
             g_hStatusUpdate = mkLabel(
                 g_isFrench ? "Verification des mises a jour GitHub..." : "Checking GitHub for updates...",
-                28, 308, 300, 22, g_fontSmall, SS_LEFT);
+                28, 362, 300, 22, g_fontSmall, SS_LEFT);
             g_hBtnUpdate = CreateWindowA("BUTTON",
                                          g_isFrench ? "Telecharger" : "Download",
                                          WS_CHILD | BS_PUSHBUTTON,
-                                         334, 304, 118, 26, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
+                                         334, 358, 118, 26, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
             SendMessageA(g_hBtnUpdate, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
             // Load current settings from DroidWorksHD.ini
             char mpMode[16] = "off";
+            char trMode[16] = "udp";
+            char room[64] = "DroidWorks-Coop";
             char name[32] = "Player1";
             char ip[64] = "auto";
             GetPrivateProfileStringA("Multiplayer", "Mode", "off", mpMode, sizeof(mpMode), g_ini);
+            GetPrivateProfileStringA("Multiplayer", "Transport", "udp", trMode, sizeof(trMode), g_ini);
+            GetPrivateProfileStringA("Multiplayer", "PurrNetRoom", "DroidWorks-Coop", room, sizeof(room), g_ini);
             GetPrivateProfileStringA("Multiplayer", "PlayerName", g_isFrench ? "Joueur1" : "Player1",
                                      name, sizeof(name), g_ini);
             GetPrivateProfileStringA("Multiplayer", "HostIP", "auto", ip, sizeof(ip), g_ini);
@@ -256,8 +288,13 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             else if (_stricmp(mpMode, "join") == 0) SendMessageA(g_hRadioJoin, BM_SETCHECK, BST_CHECKED, 0);
             else SendMessageA(g_hRadioSolo, BM_SETCHECK, BST_CHECKED, 0);
 
+            if (_stricmp(trMode, "purrnet") == 0) SendMessageA(g_hRadioTrPurr, BM_SETCHECK, BST_CHECKED, 0);
+            else if (_stricmp(trMode, "steam") == 0) SendMessageA(g_hRadioTrSteam, BM_SETCHECK, BST_CHECKED, 0);
+            else SendMessageA(g_hRadioTrUdp, BM_SETCHECK, BST_CHECKED, 0);
+
             SetWindowTextA(g_hEditName, name);
             SetWindowTextA(g_hEditIP, ip);
+            SetWindowTextA(g_hEditRoom, room);
             if (windowed) SendMessageA(g_hChkWin, BM_SETCHECK, BST_CHECKED, 0);
 
             // Trigger async update check
@@ -357,7 +394,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     RegisterClassA(&wc);
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rc = { 0, 0, 480, 342 };
+    RECT rc = { 0, 0, 480, 396 };
     AdjustWindowRect(&rc, style, FALSE);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;

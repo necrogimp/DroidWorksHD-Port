@@ -191,7 +191,11 @@ void Steam_PromptAndInitIfRequested() {
         return;
     }
 
-    // 2. Respect explicit INI override if set to "yes"/"1" or "no"/"0"
+    // 2. Skip Steam if Transport=purrnet or UseSteamSpacewar is explicitly disabled
+    if (_stricmp(g_cfg.mpTransport, "purrnet") == 0) {
+        DWHD_Log("Steam: Skipped (Transport=purrnet)");
+        return;
+    }
     if (_stricmp(g_cfg.mpUseSteam, "no") == 0 || strcmp(g_cfg.mpUseSteam, "0") == 0) {
         DWHD_Log("Steam: Disabled via DroidWorksHD.ini (UseSteamSpacewar=%s)", g_cfg.mpUseSteam);
         return;

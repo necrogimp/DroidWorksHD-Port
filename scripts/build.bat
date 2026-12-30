@@ -14,7 +14,7 @@ if not exist "%OUT%" mkdir "%OUT%"
 pushd "%OUT%"
 cl /nologo /O2 /MT /EHsc /W3 /D_CRT_SECURE_NO_WARNINGS /LD ^
    "%SRC%\dwhd_common.cpp" "%SRC%\dwhd_watchdog.cpp" "%SRC%\dwhd_renderer.cpp" ^
-   "%SRC%\dwhd_hud.cpp" "%SRC%\dwhd_multiplayer.cpp" "%SRC%\dwhd_audio.cpp" ^
+   "%SRC%\dwhd_hud.cpp" "%SRC%\dwhd_steam.cpp" "%SRC%\dwhd_multiplayer.cpp" "%SRC%\dwhd_audio.cpp" ^
    "%SRC%\dwhd_dsound.cpp" "%SRC%\dwhd_hooks.cpp" "%SRC%\ddraw_main.cpp" ^
    /Fe:"%OUT%\ddraw.dll" ^
    /link /DEF:"%SRC%\ddraw.def" d3d11.lib dxgi.lib d3dcompiler.lib winmm.lib user32.lib gdi32.lib advapi32.lib ws2_32.lib

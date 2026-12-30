@@ -29,6 +29,7 @@ struct DWHDConfig {
     char mpPlayerName[24] = "Joueur";
     bool mpShowHud = true;           // F9 toggle
     bool mpSyncObjects = true;       // Sync pushable crates, doors, platforms
+    char mpUseSteam[16] = "ask";     // "ask" (prompt at launch), "yes"/"1", "no"/"0"
 };
 
 extern DWHDConfig g_cfg;

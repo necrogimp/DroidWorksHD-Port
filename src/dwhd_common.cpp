@@ -127,6 +127,7 @@ void DWHD_InitPathsAndConfig(HMODULE hMod) {
     GetPrivateProfileStringA("Multiplayer", "PlayerName", "Joueur", g_cfg.mpPlayerName, sizeof(g_cfg.mpPlayerName), iniPath);
     g_cfg.mpShowHud      = GetPrivateProfileIntA("Multiplayer", "ShowHUD", 1, iniPath) != 0;
     g_cfg.mpSyncObjects  = GetPrivateProfileIntA("Multiplayer", "SyncObjects", 1, iniPath) != 0;
+    GetPrivateProfileStringA("Multiplayer", "UseSteamSpacewar", "ask", g_cfg.mpUseSteam, sizeof(g_cfg.mpUseSteam), iniPath);
 
     if (g_cfg.width < 640) g_cfg.width = 1920;
     if (g_cfg.height < 480) g_cfg.height = 1080;

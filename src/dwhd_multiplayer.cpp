@@ -10,6 +10,9 @@
 #include "dwhd_multiplayer.h"
 #include "dwhd_addrs.h"
 #include "dwhd_hooks.h"
+#ifndef DWHD_MP_HEADLESS_TEST
+#include "dwhd_steam.h"
+#endif
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
@@ -101,6 +104,8 @@ static bool         g_hudEnabled = true;
 static uint32_t     g_txSeq = 0;
 
 static bool         g_hasPeerAddr = false;
+static bool         g_peerIsSteam = false;
+static uint64_t     g_peerSteamId = 0;
 static sockaddr_in  g_peerAddr = {};
 static char         g_peerIPStr[32] = "";
 static char         g_peerName[24] = "2eme joueur";
@@ -309,12 +314,19 @@ static void CloseSocket() {
 }
 
 static void SendRawPacket(const void* data, int len, const sockaddr_in& to) {
-    if (g_sock == INVALID_SOCKET || !data || len <= 0) return;
+    if (!data || len <= 0) return;
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (g_peerIsSteam && g_peerSteamId != 0 && (&to == &g_peerAddr)) {
+        Steam_SendP2P(g_peerSteamId, data, len, false);
+        return;
+    }
+#endif
+    if (g_sock == INVALID_SOCKET) return;
     sendto(g_sock, (const char*)data, len, 0, (const sockaddr*)&to, sizeof(to));
 }
 
 static void SendByePacket() {
-    if (!g_hasPeerAddr || g_sock == INVALID_SOCKET) return;
+    if (!g_hasPeerAddr) return;
     MPPacketHeader hdr = {};
     hdr.magic = MP_MAGIC;
     hdr.version = MP_PROTO_VER;
@@ -1409,11 +1421,35 @@ void MP_OnLocalCogMessage(void* cog, int msgId, int senderType, int senderIdx,
 // UDP Networking Poll (Works both in Menus and in 3D Missions!)
 // =========================================================================
 static void SetPeerAddress(const sockaddr_in& from) {
+    g_peerIsSteam = false;
+    g_peerSteamId = 0;
     g_peerAddr = from;
     g_hasPeerAddr = true;
     const char* ip = inet_ntoa(from.sin_addr);
     if (ip) strncpy_s(g_peerIPStr, ip, _TRUNCATE);
 }
+
+#ifndef DWHD_MP_HEADLESS_TEST
+static void SetPeerSteam(uint64_t steamId) {
+    g_peerIsSteam = true;
+    g_peerSteamId = steamId;
+    g_hasPeerAddr = true;
+    strncpy_s(g_peerIPStr, "Steam P2P", _TRUNCATE);
+}
+
+static void SendHelloPacketSteam(MPPacketType type, uint64_t steamId, DWORD now) {
+    MPDiscoverPacket pkt = {};
+    pkt.hdr.magic = MP_MAGIC;
+    pkt.hdr.version = MP_PROTO_VER;
+    pkt.hdr.type = (uint8_t)type;
+    pkt.hdr.seq = ++g_txSeq;
+    pkt.hdr.timestampMs = now;
+    pkt.hdr.echoTimestampMs = g_lastEchoPeerTs;
+    strncpy_s(pkt.playerName, g_cfg.mpPlayerName, _TRUNCATE);
+    strncpy_s(pkt.levelName, g_localLevelName, _TRUNCATE);
+    Steam_SendP2P(steamId, &pkt, sizeof(pkt), true);
+}
+#endif
 
 static void SendHelloPacket(MPPacketType type, const sockaddr_in& to, DWORD now) {
     MPDiscoverPacket pkt = {};
@@ -1429,7 +1465,8 @@ static void SendHelloPacket(MPPacketType type, const sockaddr_in& to, DWORD now)
 }
 
 static void SendPlayerStatePacket(DWORD now) {
-    if (!g_hasPeerAddr || g_sock == INVALID_SOCKET) return;
+    if (!g_hasPeerAddr) return;
+    if (!g_peerIsSteam && g_sock == INVALID_SOCKET) return;
 
     MPPlayerStatePacket pkt = {};
     pkt.hdr.magic = MP_MAGIC;
@@ -1469,184 +1506,221 @@ static void SendPlayerStatePacket(DWORD now) {
     SendRawPacket(&pkt, sizeof(pkt), g_peerAddr);
 }
 
-static void PumpIncomingPackets(DWORD now) {
-    if (g_sock == INVALID_SOCKET) return;
+static void HandleIncomingPacket(const uint8_t* buf, int n, bool fromSteam, uint64_t steamId, const sockaddr_in& from, DWORD now) {
+    if (n < (int)sizeof(MPPacketHeader)) return;
 
-    uint8_t buf[1400];
-    for (int iter = 0; iter < 64; ++iter) {
-        sockaddr_in from = {};
-        int fromLen = sizeof(from);
-        int n = recvfrom(g_sock, (char*)buf, sizeof(buf), 0, (sockaddr*)&from, &fromLen);
-        if (n <= 0) break;
-        if (n < (int)sizeof(MPPacketHeader)) continue;
+    const MPPacketHeader* hdr = (const MPPacketHeader*)buf;
+    if (hdr->magic != MP_MAGIC || hdr->version != MP_PROTO_VER) return;
 
-        const MPPacketHeader* hdr = (const MPPacketHeader*)buf;
-        if (hdr->magic != MP_MAGIC || hdr->version != MP_PROTO_VER) continue;
-
-        g_lastEchoPeerTs = hdr->timestampMs;
-        if (hdr->echoTimestampMs != 0 && (int32_t)(now - hdr->echoTimestampMs) >= 0) {
-            DWORD rtt = now - hdr->echoTimestampMs;
-            if (rtt < 5000) {
-                g_pingMs = (g_pingMs == 0) ? (int)rtt : (g_pingMs * 3 + (int)rtt) / 4;
-            }
+    g_lastEchoPeerTs = hdr->timestampMs;
+    if (hdr->echoTimestampMs != 0 && (int32_t)(now - hdr->echoTimestampMs) >= 0) {
+        DWORD rtt = now - hdr->echoTimestampMs;
+        if (rtt < 5000) {
+            g_pingMs = (g_pingMs == 0) ? (int)rtt : (g_pingMs * 3 + (int)rtt) / 4;
         }
+    }
 
-        switch (hdr->type) {
-            case MP_PKT_DISCOVER: {
-                if (g_mode == MPMode::Host && n >= (int)sizeof(MPDiscoverPacket)) {
-                    const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
-                    if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
-                    SendHelloPacket(MP_PKT_DISCOVER_ACK, from, now);
-                }
-                break;
-            }
-            case MP_PKT_DISCOVER_ACK: {
-                if (g_mode == MPMode::Client && n >= (int)sizeof(MPDiscoverPacket)) {
-                    const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
-                    SetPeerAddress(from);
-                    if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
-                    SendHelloPacket(MP_PKT_HELLO, from, now);
-                    SetToast("Hote trouve sur le reseau (%s - %s)!", g_peerName, g_peerIPStr);
-                }
-                break;
-            }
-            case MP_PKT_HELLO: {
-                if (n >= (int)sizeof(MPDiscoverPacket)) {
-                    const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
-                    bool wasConnected = g_connected;
-                    g_byeQuarantineUntilMs = 0; // explicit (re)join handshake
-                    SetPeerAddress(from);
-                    if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
-                    g_connected = true;
-                    g_lastRxMs = now;
-                    SendHelloPacket(MP_PKT_HELLO_ACK, from, now);
-                    if (!wasConnected) {
-                        SetToast("%s est connecte (%s)!", g_peerName, g_peerIPStr);
-                    }
-                }
-                break;
-            }
-            case MP_PKT_HELLO_ACK: {
-                if (n >= (int)sizeof(MPDiscoverPacket)) {
-                    const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
-                    bool wasConnected = g_connected;
-                    SetPeerAddress(from);
-                    if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
-                    g_connected = true;
-                    g_lastRxMs = now;
-                    if (!wasConnected) {
-                        SetToast("Connecte a %s (%s)!", g_peerName, g_peerIPStr);
-                    }
-                }
-                break;
-            }
-            case MP_PKT_PLAYER_STATE: {
-                if (n >= (int)sizeof(MPPlayerStatePacket)) {
-                    const MPPlayerStatePacket* ps = (const MPPlayerStatePacket*)buf;
-                    bool wasConnected = g_connected;
-                    // A late/reordered UDP packet arriving just after BYE must NOT resurrect the peer
-                    if (!wasConnected && g_byeQuarantineUntilMs && (int32_t)(g_byeQuarantineUntilMs - now) > 0) break;
-                    if (g_mode == MPMode::Host || !g_hasPeerAddr) {
-                        SetPeerAddress(from);
-                    }
-                    g_connected = true;
-                    g_lastRxMs = now;
-                    if (ps->playerName[0]) CopyFixedStr(g_peerName, ps->playerName);
-                    g_remoteInMission = (ps->inMission != 0);
-                    g_remoteLevelHash = ps->levelHash;
-                    CopyFixedStr(g_remoteLevelName, ps->levelName);
+    auto bindPeer = [&]() {
+#ifndef DWHD_MP_HEADLESS_TEST
+        if (fromSteam) { SetPeerSteam(steamId); return; }
+#endif
+        SetPeerAddress(from);
+    };
+    auto replyHello = [&](MPPacketType t) {
+#ifndef DWHD_MP_HEADLESS_TEST
+        if (fromSteam) { SendHelloPacketSteam(t, steamId, now); return; }
+#endif
+        SendHelloPacket(t, from, now);
+    };
 
-                    if (g_remoteInMission && IsFinite3(ps->pos) && IsFinite9(ps->lookMat)) {
-                        memcpy(g_remoteTargetPos, ps->pos, sizeof(g_remoteTargetPos));
-                        memcpy(g_remoteTargetMat, ps->lookMat, sizeof(g_remoteTargetMat));
-                        OrthonormalizeMat3(g_remoteTargetMat);
-                        if (IsFinite3(ps->vel)) {
-                            memcpy(g_remoteTargetVel, ps->vel, sizeof(g_remoteTargetVel));
-                        } else {
-                            g_remoteTargetVel[0] = g_remoteTargetVel[1] = g_remoteTargetVel[2] = 0.0f;
-                        }
-                        g_remoteSectorId = ps->sectorId;
-                        g_remoteAnimMajor = ps->animMajor;
-                        g_remoteAnimSub = ps->animSub;
-                        g_remoteAnimSeq = ps->animSeq;
-                        g_remotePeerLocalThingIdx = ps->localThingIdx;
-                        g_remotePoseRxMs = now;
-                        if (!g_remotePoseValid) {
-                            memcpy(g_remoteCurPos, g_remoteTargetPos, sizeof(g_remoteCurPos));
-                            memcpy(g_remoteCurMat, g_remoteTargetMat, sizeof(g_remoteCurMat));
-                            g_remotePoseValid = true;
-                        }
+    switch (hdr->type) {
+        case MP_PKT_DISCOVER: {
+            if (g_mode == MPMode::Host && n >= (int)sizeof(MPDiscoverPacket)) {
+                const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
+                if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
+                replyHello(MP_PKT_DISCOVER_ACK);
+            }
+            break;
+        }
+        case MP_PKT_DISCOVER_ACK: {
+            if (g_mode == MPMode::Client && n >= (int)sizeof(MPDiscoverPacket)) {
+                const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
+                bindPeer();
+                if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
+                replyHello(MP_PKT_HELLO);
+                SetToast("Hote trouve (%s - %s)!", g_peerName, g_peerIPStr);
+            }
+            break;
+        }
+        case MP_PKT_HELLO: {
+            if (n >= (int)sizeof(MPDiscoverPacket)) {
+                const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
+                bool wasConnected = g_connected;
+                g_byeQuarantineUntilMs = 0; // explicit (re)join handshake
+                bindPeer();
+                if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
+                g_connected = true;
+                g_lastRxMs = now;
+                replyHello(MP_PKT_HELLO_ACK);
+                if (!wasConnected) {
+                    SetToast("%s est connecte (%s)!", g_peerName, g_peerIPStr);
+                }
+            }
+            break;
+        }
+        case MP_PKT_HELLO_ACK: {
+            if (n >= (int)sizeof(MPDiscoverPacket)) {
+                const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
+                bool wasConnected = g_connected;
+                bindPeer();
+                if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
+                g_connected = true;
+                g_lastRxMs = now;
+                if (!wasConnected) {
+                    SetToast("Connecte a %s (%s)!", g_peerName, g_peerIPStr);
+                }
+            }
+            break;
+        }
+        case MP_PKT_PLAYER_STATE: {
+            if (n >= (int)sizeof(MPPlayerStatePacket)) {
+                const MPPlayerStatePacket* ps = (const MPPlayerStatePacket*)buf;
+                bool wasConnected = g_connected;
+                if (!wasConnected && g_byeQuarantineUntilMs && (int32_t)(g_byeQuarantineUntilMs - now) > 0) break;
+                if (g_mode == MPMode::Host || !g_hasPeerAddr) {
+                    bindPeer();
+                }
+                g_connected = true;
+                g_lastRxMs = now;
+                if (ps->playerName[0]) CopyFixedStr(g_peerName, ps->playerName);
+                g_remoteInMission = (ps->inMission != 0);
+                g_remoteLevelHash = ps->levelHash;
+                CopyFixedStr(g_remoteLevelName, ps->levelName);
+
+                if (g_remoteInMission && IsFinite3(ps->pos) && IsFinite9(ps->lookMat)) {
+                    memcpy(g_remoteTargetPos, ps->pos, sizeof(g_remoteTargetPos));
+                    memcpy(g_remoteTargetMat, ps->lookMat, sizeof(g_remoteTargetMat));
+                    OrthonormalizeMat3(g_remoteTargetMat);
+                    if (IsFinite3(ps->vel)) {
+                        memcpy(g_remoteTargetVel, ps->vel, sizeof(g_remoteTargetVel));
+                    } else {
+                        g_remoteTargetVel[0] = g_remoteTargetVel[1] = g_remoteTargetVel[2] = 0.0f;
                     }
-                    if (!wasConnected) {
-                        SetToast("Connecte a %s (%s)!", g_peerName, g_peerIPStr);
+                    g_remoteSectorId = ps->sectorId;
+                    g_remoteAnimMajor = ps->animMajor;
+                    g_remoteAnimSub = ps->animSub;
+                    g_remoteAnimSeq = ps->animSeq;
+                    g_remotePeerLocalThingIdx = ps->localThingIdx;
+                    g_remotePoseRxMs = now;
+                    if (!g_remotePoseValid) {
+                        memcpy(g_remoteCurPos, g_remoteTargetPos, sizeof(g_remoteCurPos));
+                        memcpy(g_remoteCurMat, g_remoteTargetMat, sizeof(g_remoteCurMat));
+                        g_remotePoseValid = true;
                     }
                 }
-                break;
-            }
-            case MP_PKT_OBJ_DELTA: {
-                if (n >= (int)offsetof(MPObjDeltaPacket, entries)) {
-                    const MPObjDeltaPacket* op = (const MPObjDeltaPacket*)buf;
-                    if (op->count <= MP_MAX_SYNC_OBJ &&
-                        n >= (int)(offsetof(MPObjDeltaPacket, entries) + (size_t)op->count * sizeof(MPSyncObjEntry))) {
-                        g_lastRxMs = now;
-                        ApplyRemoteObjDelta(*op, now);
-                    }
+                if (!wasConnected) {
+                    SetToast("Connecte a %s (%s)!", g_peerName, g_peerIPStr);
                 }
-                break;
             }
-            case MP_PKT_DOOR_MOVE: {
-                if (n >= (int)sizeof(MPDoorMovePacket)) {
-                    const MPDoorMovePacket* dm = (const MPDoorMovePacket*)buf;
+            break;
+        }
+        case MP_PKT_OBJ_DELTA: {
+            if (n >= (int)offsetof(MPObjDeltaPacket, entries)) {
+                const MPObjDeltaPacket* op = (const MPObjDeltaPacket*)buf;
+                if (op->count <= MP_MAX_SYNC_OBJ &&
+                    n >= (int)(offsetof(MPObjDeltaPacket, entries) + (size_t)op->count * sizeof(MPSyncObjEntry))) {
                     g_lastRxMs = now;
-                    ApplyRemoteDoorMove(*dm, now);
+                    ApplyRemoteObjDelta(*op, now);
                 }
-                break;
             }
-            case MP_PKT_COG_EVENT: {
-                if (n >= (int)sizeof(MPCogEventPacket)) {
-                    const MPCogEventPacket* ce = (const MPCogEventPacket*)buf;
+            break;
+        }
+        case MP_PKT_DOOR_MOVE: {
+            if (n >= (int)sizeof(MPDoorMovePacket)) {
+                const MPDoorMovePacket* dm = (const MPDoorMovePacket*)buf;
+                g_lastRxMs = now;
+                ApplyRemoteDoorMove(*dm, now);
+            }
+            break;
+        }
+        case MP_PKT_COG_EVENT: {
+            if (n >= (int)sizeof(MPCogEventPacket)) {
+                const MPCogEventPacket* ce = (const MPCogEventPacket*)buf;
+                g_lastRxMs = now;
+                ApplyRemoteCogEvent(*ce, now);
+            }
+            break;
+        }
+        case MP_PKT_DROID_DATA: {
+            if (n >= (int)offsetof(MPDroidDataPacket, data)) {
+                const MPDroidDataPacket* dd = (const MPDroidDataPacket*)buf;
+                if (dd->chunkSize > 0 && dd->chunkSize <= MP_DROID_CHUNK_SZ &&
+                    n >= (int)(offsetof(MPDroidDataPacket, data) + dd->chunkSize)) {
                     g_lastRxMs = now;
-                    ApplyRemoteCogEvent(*ce, now);
+                    HandleRemoteDroidChunk(*dd);
                 }
-                break;
             }
-            case MP_PKT_DROID_DATA: {
-                if (n >= (int)offsetof(MPDroidDataPacket, data)) {
-                    const MPDroidDataPacket* dd = (const MPDroidDataPacket*)buf;
-                    if (dd->chunkSize > 0 && dd->chunkSize <= MP_DROID_CHUNK_SZ &&
-                        n >= (int)(offsetof(MPDroidDataPacket, data) + dd->chunkSize)) {
-                        g_lastRxMs = now;
-                        HandleRemoteDroidChunk(*dd);
-                    }
-                }
-                break;
+            break;
+        }
+        case MP_PKT_OBJ_GOALS: {
+            if (n >= (int)sizeof(MPObjectiveSyncPacket)) {
+                const MPObjectiveSyncPacket* gs = (const MPObjectiveSyncPacket*)buf;
+                g_lastRxMs = now;
+                ApplyRemoteObjectiveSync(*gs);
             }
-            case MP_PKT_OBJ_GOALS: {
-                if (n >= (int)sizeof(MPObjectiveSyncPacket)) {
-                    const MPObjectiveSyncPacket* gs = (const MPObjectiveSyncPacket*)buf;
-                    g_lastRxMs = now;
-                    ApplyRemoteObjectiveSync(*gs);
-                }
-                break;
+            break;
+        }
+        case MP_PKT_BYE: {
+            if (g_connected) {
+                SetToast("%s s'est deconnecte.", g_peerName);
+                ConsoleNotify("[CO-OP] Votre coequipier s'est deconnecte.");
             }
-            case MP_PKT_BYE: {
-                if (g_connected) {
-                    SetToast("%s s'est deconnecte.", g_peerName);
-                    ConsoleNotify("[CO-OP] Votre coequipier s'est deconnecte.");
-                }
-                g_connected = false;
-                g_remoteInMission = false;
-                g_pingMs = 0;
-                g_byeQuarantineUntilMs = now + 1500;
-                DestroyRemoteDroidSafe();
-                break;
-            }
+            g_connected = false;
+            g_remoteInMission = false;
+            g_pingMs = 0;
+            g_byeQuarantineUntilMs = now + 1500;
+            DestroyRemoteDroidSafe();
+            break;
         }
     }
 }
 
+static void PumpIncomingPackets(DWORD now) {
+    uint8_t buf[1400];
+    if (g_sock != INVALID_SOCKET) {
+        for (int iter = 0; iter < 64; ++iter) {
+            sockaddr_in from = {};
+            int fromLen = sizeof(from);
+            int n = recvfrom(g_sock, (char*)buf, sizeof(buf), 0, (sockaddr*)&from, &fromLen);
+            if (n <= 0) break;
+            HandleIncomingPacket(buf, n, false, 0, from, now);
+        }
+    }
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (Steam_IsActive()) {
+        sockaddr_in dummy = {};
+        for (int iter = 0; iter < 64; ++iter) {
+            uint64_t senderId = 0;
+            int n = Steam_ReadP2P(buf, sizeof(buf), senderId);
+            if (n <= 0) break;
+            HandleIncomingPacket(buf, n, true, senderId, dummy, now);
+        }
+    }
+#endif
+}
+
 void MP_PollNetworkOnly() {
-    if (g_mode == MPMode::Off || g_sock == INVALID_SOCKET) return;
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (Steam_IsActive()) {
+        Steam_RunCallbacks();
+    }
+#endif
+    if (g_mode == MPMode::Off) return;
+    if (g_sock == INVALID_SOCKET
+#ifndef DWHD_MP_HEADLESS_TEST
+        && !Steam_IsActive()
+#endif
+    ) return;
     DWORD now = GetTickCount();
 
     PumpIncomingPackets(now);
@@ -1674,6 +1748,20 @@ void MP_PollNetworkOnly() {
                 // Also probe localhost (127.0.0.1) in case testing 2 instances on 1 PC!
                 bcast.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
                 SendHelloPacket(MP_PKT_DISCOVER, bcast, now);
+#ifndef DWHD_MP_HEADLESS_TEST
+                if (Steam_IsActive()) {
+                    MPDiscoverPacket dp = {};
+                    dp.hdr.magic = MP_MAGIC;
+                    dp.hdr.version = MP_PROTO_VER;
+                    dp.hdr.type = MP_PKT_DISCOVER;
+                    dp.hdr.seq = ++g_txSeq;
+                    dp.hdr.timestampMs = now;
+                    dp.hdr.echoTimestampMs = g_lastEchoPeerTs;
+                    strncpy_s(dp.playerName, g_cfg.mpPlayerName, _TRUNCATE);
+                    strncpy_s(dp.levelName, g_localLevelName, _TRUNCATE);
+                    Steam_SendToSpacewarFriends(&dp, sizeof(dp));
+                }
+#endif
             } else if (g_hasPeerAddr) {
                 SendHelloPacket(MP_PKT_HELLO, g_peerAddr, now);
             }
@@ -1820,6 +1908,8 @@ static void StopMultiplayer(bool showToast) {
     g_mode = MPMode::Off;
     g_connected = false;
     g_hasPeerAddr = false;
+    g_peerIsSteam = false;
+    g_peerSteamId = 0;
     g_remoteInMission = false;
     g_remotePoseValid = false;
     g_pingMs = 0;
@@ -1886,6 +1976,9 @@ void MP_Init() {
 
 void MP_Shutdown() {
     StopMultiplayer(false);
+#ifndef DWHD_MP_HEADLESS_TEST
+    Steam_Shutdown();
+#endif
     if (g_wsaReady) {
         WSACleanup();
         g_wsaReady = false;

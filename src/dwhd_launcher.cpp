@@ -20,7 +20,8 @@ enum ControlId {
     ID_RADIO_JOIN   = 203,
     ID_EDIT_NAME    = 301,
     ID_EDIT_IP      = 302,
-    ID_CHK_WINDOWED = 303
+    ID_CHK_WINDOWED = 303,
+    ID_CHK_STEAM    = 304
 };
 
 static char g_dir[MAX_PATH] = {0};
@@ -43,6 +44,7 @@ static HWND g_hRadioJoin = nullptr;
 static HWND g_hEditName = nullptr;
 static HWND g_hEditIP = nullptr;
 static HWND g_hChkWin = nullptr;
+static HWND g_hChkSteam = nullptr;
 static HWND g_hStatusUpdate = nullptr;
 static HWND g_hBtnUpdate = nullptr;
 
@@ -113,6 +115,11 @@ static void LaunchGame(HWND hwnd) {
                     "DroidWorks HD", MB_OK | MB_ICONERROR);
         return;
     }
+
+    // Pass Steam Spacewar opt-in choice to DroidWorks.exe for this session only
+    // (avoids double prompt when launched from the launcher, and keeps Steam untouched when unchecked)
+    bool useSteam = (SendMessageA(g_hChkSteam, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    SetEnvironmentVariableA("DWHD_STEAM_CHOICE", useSteam ? "1" : "0");
 
     STARTUPINFOA si = {};
     si.cb = sizeof(si);
@@ -209,22 +216,30 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                                           ? "Mode fenetre (sinon plein ecran 1080p sans bordure)"
                                           : "Windowed mode (otherwise borderless 1080p fullscreen)",
                                       WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                      28, 230, 420, 22, hwnd, (HMENU)ID_CHK_WINDOWED, nullptr, nullptr);
+                                      28, 228, 420, 22, hwnd, (HMENU)ID_CHK_WINDOWED, nullptr, nullptr);
             SendMessageA(g_hChkWin, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
+
+            g_hChkSteam = CreateWindowA("BUTTON",
+                                        g_isFrench
+                                            ? "Utiliser Steam (Spacewar) pour le Co-op (decoche = ne touche pas Steam)"
+                                            : "Use Steam (Spacewar) for Co-op (unchecked = never touches Steam)",
+                                        WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                        28, 252, 430, 22, hwnd, (HMENU)ID_CHK_STEAM, nullptr, nullptr);
+            SendMessageA(g_hChkSteam, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
             mkLabel(g_isFrench
                         ? "En jeu : F5 Heberger | F6 Rejoindre | F8 TP 2eme joueur | F9 HUD | F12 Capture"
                         : "In-game: F5 Host | F6 Join | F8 TP Player 2 | F9 HUD | F12 Screenshot",
-                    16, 260, 448, 20, g_fontSmall, SS_CENTER);
+                    16, 282, 448, 20, g_fontSmall, SS_CENTER);
 
             // Update status bar
             g_hStatusUpdate = mkLabel(
                 g_isFrench ? "Verification des mises a jour GitHub..." : "Checking GitHub for updates...",
-                28, 286, 300, 22, g_fontSmall, SS_LEFT);
+                28, 308, 300, 22, g_fontSmall, SS_LEFT);
             g_hBtnUpdate = CreateWindowA("BUTTON",
                                          g_isFrench ? "Telecharger" : "Download",
                                          WS_CHILD | BS_PUSHBUTTON,
-                                         334, 282, 118, 26, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
+                                         334, 304, 118, 26, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
             SendMessageA(g_hBtnUpdate, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
             // Load current settings from DroidWorksHD.ini
@@ -342,7 +357,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     RegisterClassA(&wc);
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rc = { 0, 0, 480, 318 };
+    RECT rc = { 0, 0, 480, 342 };
     AdjustWindowRect(&rc, style, FALSE);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;

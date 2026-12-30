@@ -14,6 +14,7 @@
 #include "dwhd_audio.h"
 #include "dwhd_dsound.h"
 #include "dwhd_multiplayer.h"
+#include "dwhd_steam.h"
 #include "dwhd_watchdog.h"
 
 static void Fill8BitPixelFormat(DDPIXELFORMAT& pf) {
@@ -668,6 +669,7 @@ extern "C" {
 HRESULT WINAPI DW_DirectDrawCreate(GUID* lpGUID, LPDIRECTDRAW* lplpDD, IUnknown* pUnkOuter) {
     DWHD_Log("DirectDrawCreate(guid=%p)", lpGUID);
     if (!lplpDD) return E_POINTER;
+    DWHD::Steam_PromptAndInitIfRequested();
     DWHD::InstallEngineHooks();
     *lplpDD = new DWDirectDraw();
     return DD_OK;

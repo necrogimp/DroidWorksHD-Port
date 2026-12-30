@@ -1,0 +1,306 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+#include "dwhd_steam.h"
+#include "dwhd_common.h"
+#include "dwhd_addrs.h"
+
+namespace DWHD {
+
+// =========================================================================
+// Optional Steam Spacewar (AppID 480) Integration (Zero SDK Compile Deps)
+// Dynamically loads 32-bit steam_api.dll ONLY when the user explicitly opts in.
+// Never writes steam_appid.txt to disk; sets SteamAppId=480 in-process only.
+// =========================================================================
+
+static constexpr uint32_t SPACEWAR_APP_ID = 480u;
+static constexpr int      STEAM_P2P_CHANNEL = 0;
+
+// Steamworks flat C API function pointer types (32-bit cdecl)
+typedef bool        (__cdecl *PFN_SteamAPI_Init)();
+typedef int         (__cdecl *PFN_SteamAPI_InitFlat)(char* errMsg);
+typedef void        (__cdecl *PFN_SteamAPI_Shutdown)();
+typedef void        (__cdecl *PFN_SteamAPI_RunCallbacks)();
+typedef void*       (__cdecl *PFN_SteamInterface)();
+
+typedef const char* (__cdecl *PFN_GetPersonaName)(void* self);
+typedef int         (__cdecl *PFN_GetFriendCount)(void* self, int flags);
+typedef uint64_t    (__cdecl *PFN_GetFriendByIndex)(void* self, int idx, int flags);
+typedef bool        (__cdecl *PFN_GetFriendGamePlayed)(void* self, uint64_t steamId, void* pGameInfo);
+
+typedef bool        (__cdecl *PFN_SendP2PPacket)(void* self, uint64_t steamId, const void* pubData, uint32_t cubData, int eP2PSendType, int nChannel);
+typedef bool        (__cdecl *PFN_IsP2PPacketAvailable)(void* self, uint32_t* pcubMsgSize, int nChannel);
+typedef bool        (__cdecl *PFN_ReadP2PPacket)(void* self, void* pubDest, uint32_t cubDest, uint32_t* pcubMsgSize, uint64_t* psteamIDRemote, int nChannel);
+typedef bool        (__cdecl *PFN_AcceptP2PSession)(void* self, uint64_t steamId);
+typedef bool        (__cdecl *PFN_CloseP2PSession)(void* self, uint64_t steamId);
+
+#pragma pack(push, 8)
+struct SteamFriendGameInfo {
+    uint64_t gameID;      // low 24 bits = AppID
+    uint32_t gameIP;
+    uint16_t gamePort;
+    uint16_t queryPort;
+    uint64_t steamIDLobby;
+};
+#pragma pack(pop)
+
+static bool     g_prompted = false;
+static bool     g_steamActive = false;
+static HMODULE  g_hSteamDll = nullptr;
+static void*    g_pFriends = nullptr;
+static void*    g_pNetworking = nullptr;
+static char     g_personaName[32] = "";
+
+static PFN_SteamAPI_Shutdown       fn_Shutdown = nullptr;
+static PFN_SteamAPI_RunCallbacks   fn_RunCallbacks = nullptr;
+static PFN_GetPersonaName          fn_GetPersonaName = nullptr;
+static PFN_GetFriendCount          fn_GetFriendCount = nullptr;
+static PFN_GetFriendByIndex        fn_GetFriendByIndex = nullptr;
+static PFN_GetFriendGamePlayed     fn_GetFriendGamePlayed = nullptr;
+static PFN_SendP2PPacket           fn_SendP2PPacket = nullptr;
+static PFN_IsP2PPacketAvailable    fn_IsP2PPacketAvailable = nullptr;
+static PFN_ReadP2PPacket           fn_ReadP2PPacket = nullptr;
+static PFN_AcceptP2PSession        fn_AcceptP2PSession = nullptr;
+static PFN_CloseP2PSession         fn_CloseP2PSession = nullptr;
+
+static void* ResolveInterface(HMODULE dll, const char* const* names, int count) {
+    for (int i = 0; i < count; ++i) {
+        auto fn = (PFN_SteamInterface)GetProcAddress(dll, names[i]);
+        if (fn) {
+            void* iface = fn();
+            if (iface) return iface;
+        }
+    }
+    return nullptr;
+}
+
+static bool InitSteamSpacewar() {
+    // Set AppID 480 in process environment only (no steam_appid.txt left on disk)
+    SetEnvironmentVariableA("SteamAppId", "480");
+    SetEnvironmentVariableA("SteamGameId", "480");
+
+    char dllPath[MAX_PATH];
+    _snprintf_s(dllPath, sizeof(dllPath), _TRUNCATE, "%s\\steam_api.dll", g_gameDir);
+    g_hSteamDll = LoadLibraryA(dllPath);
+    if (!g_hSteamDll) {
+        g_hSteamDll = LoadLibraryA("steam_api.dll");
+    }
+    if (!g_hSteamDll) {
+        DWHD_Log("Steam: steam_api.dll not found in '%s' (falling back to UDP)", g_gameDir);
+        MessageBoxA(nullptr,
+                    DWHD::g_isFrenchExe
+                        ? "steam_api.dll (32-bit) est introuvable dans le dossier du jeu.\n\n"
+                          "Placez steam_api.dll (version 32-bit du Steamworks SDK) a cote de DroidWorks.exe "
+                          "pour utiliser le multijoueur via Steam Spacewar.\n\n"
+                          "Le jeu va continuer en mode normal (Solo / UDP LAN)."
+                        : "steam_api.dll (32-bit) was not found in the game folder.\n\n"
+                          "Place 32-bit steam_api.dll (from the Steamworks SDK) next to DroidWorks.exe "
+                          "to use Steam Spacewar multiplayer.\n\n"
+                          "The game will continue in normal mode (Solo / UDP LAN).",
+                    "DroidWorks HD - Steam Spacewar", MB_OK | MB_ICONWARNING);
+        return false;
+    }
+
+    auto fnInit = (PFN_SteamAPI_Init)GetProcAddress(g_hSteamDll, "SteamAPI_Init");
+    auto fnInitFlat = (PFN_SteamAPI_InitFlat)GetProcAddress(g_hSteamDll, "SteamAPI_InitFlat");
+    fn_Shutdown = (PFN_SteamAPI_Shutdown)GetProcAddress(g_hSteamDll, "SteamAPI_Shutdown");
+    fn_RunCallbacks = (PFN_SteamAPI_RunCallbacks)GetProcAddress(g_hSteamDll, "SteamAPI_RunCallbacks");
+
+    bool initOk = false;
+    if (fnInit) {
+        initOk = fnInit();
+    } else if (fnInitFlat) {
+        char errBuf[1024] = {};
+        initOk = (fnInitFlat(errBuf) == 0);
+        if (!initOk && errBuf[0]) {
+            DWHD_Log("Steam: SteamAPI_InitFlat failed: %s", errBuf);
+        }
+    }
+
+    if (!initOk) {
+        DWHD_Log("Steam: SteamAPI_Init failed (Steam client not running?)");
+        FreeLibrary(g_hSteamDll);
+        g_hSteamDll = nullptr;
+        MessageBoxA(nullptr,
+                    DWHD::g_isFrenchExe
+                        ? "Impossible de se connecter a Steam (Spacewar).\n"
+                          "Verifiez que le client Steam est lance et connecte.\n\n"
+                          "Le jeu va continuer sans Steam (Solo / UDP LAN)."
+                        : "Unable to connect to Steam (Spacewar).\n"
+                          "Make sure the Steam client is running and logged in.\n\n"
+                          "The game will continue without Steam (Solo / UDP LAN).",
+                    "DroidWorks HD - Steam Spacewar", MB_OK | MB_ICONWARNING);
+        return false;
+    }
+
+    const char* friendsNames[] = {
+        "SteamAPI_SteamFriends_v017", "SteamAPI_SteamFriends_v015", "SteamFriends"
+    };
+    const char* netNames[] = {
+        "SteamAPI_SteamNetworking_v006", "SteamAPI_SteamNetworking_v005", "SteamNetworking"
+    };
+
+    g_pFriends    = ResolveInterface(g_hSteamDll, friendsNames, 3);
+    g_pNetworking = ResolveInterface(g_hSteamDll, netNames, 3);
+
+    fn_GetPersonaName       = (PFN_GetPersonaName)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamFriends_GetPersonaName");
+    fn_GetFriendCount       = (PFN_GetFriendCount)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamFriends_GetFriendCount");
+    fn_GetFriendByIndex     = (PFN_GetFriendByIndex)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamFriends_GetFriendByIndex");
+    fn_GetFriendGamePlayed  = (PFN_GetFriendGamePlayed)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamFriends_GetFriendGamePlayed");
+
+    fn_SendP2PPacket        = (PFN_SendP2PPacket)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamNetworking_SendP2PPacket");
+    fn_IsP2PPacketAvailable = (PFN_IsP2PPacketAvailable)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamNetworking_IsP2PPacketAvailable");
+    fn_ReadP2PPacket        = (PFN_ReadP2PPacket)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamNetworking_ReadP2PPacket");
+    fn_AcceptP2PSession     = (PFN_AcceptP2PSession)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamNetworking_AcceptP2PSessionWithUser");
+    fn_CloseP2PSession      = (PFN_CloseP2PSession)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamNetworking_CloseP2PSessionWithUser");
+
+    if (g_pFriends && fn_GetPersonaName) {
+        const char* name = fn_GetPersonaName(g_pFriends);
+        if (name && name[0]) {
+            strncpy_s(g_personaName, name, _TRUNCATE);
+            if (_stricmp(g_cfg.mpPlayerName, "Joueur") == 0 ||
+                _stricmp(g_cfg.mpPlayerName, "Joueur1") == 0 ||
+                _stricmp(g_cfg.mpPlayerName, "Player1") == 0 ||
+                g_cfg.mpPlayerName[0] == 0) {
+                strncpy_s(g_cfg.mpPlayerName, g_personaName, _TRUNCATE);
+            }
+        }
+    }
+
+    g_steamActive = true;
+    DWHD_Log("Steam: Spacewar (AppID %u) initialized! persona='%s' friends=%p net=%p",
+             SPACEWAR_APP_ID, g_personaName, g_pFriends, g_pNetworking);
+    return true;
+}
+
+void Steam_PromptAndInitIfRequested() {
+    if (g_prompted) return;
+    g_prompted = true;
+
+    // 1. Respect explicit choice passed by DroidWorksLauncher.exe (no double prompt!)
+    char envChoice[16] = {};
+    DWORD envLen = GetEnvironmentVariableA("DWHD_STEAM_CHOICE", envChoice, sizeof(envChoice));
+    if (envLen > 0) {
+        if (envChoice[0] == '1') {
+            InitSteamSpacewar();
+        } else {
+            DWHD_Log("Steam: Disabled via launcher choice (Steam untouched)");
+        }
+        return;
+    }
+
+    // 2. Respect explicit INI override if set to "yes"/"1" or "no"/"0"
+    if (_stricmp(g_cfg.mpUseSteam, "no") == 0 || strcmp(g_cfg.mpUseSteam, "0") == 0) {
+        DWHD_Log("Steam: Disabled via DroidWorksHD.ini (UseSteamSpacewar=%s)", g_cfg.mpUseSteam);
+        return;
+    }
+    if (_stricmp(g_cfg.mpUseSteam, "yes") == 0 || strcmp(g_cfg.mpUseSteam, "1") == 0) {
+        InitSteamSpacewar();
+        return;
+    }
+
+    // 3. Default ("ask"): prompt the user at game launch, defaulting to NO (MB_DEFBUTTON2)
+    //    so pressing Enter quickly never pollutes Steam!
+    int ans = MessageBoxA(
+        nullptr,
+        DWHD::g_isFrenchExe
+            ? "Voulez-vous utiliser Steam (Spacewar) pour le multijoueur Co-op ?\n\n"
+              "  - Oui : Active Steam (AppID 480) pour jouer avec vos amis Steam.\n"
+              "  - Non : Lancer sans Steam (Solo ou LAN/IP direct, ne pollue pas Steam)."
+            : "Do you want to use Steam (Spacewar) for Co-op multiplayer?\n\n"
+              "  - Yes: Enables Steam (AppID 480) to play with Steam friends.\n"
+              "  - No: Launch without Steam (Solo or direct LAN/IP, will not touch Steam).",
+        "Star Wars: DroidWorks HD",
+        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST);
+
+    if (ans == IDYES) {
+        InitSteamSpacewar();
+    } else {
+        DWHD_Log("Steam: User declined Spacewar prompt (Steam untouched)");
+    }
+}
+
+bool Steam_IsActive() {
+    return g_steamActive;
+}
+
+void Steam_Shutdown() {
+    if (g_steamActive) {
+        if (fn_Shutdown) fn_Shutdown();
+        g_steamActive = false;
+    }
+    if (g_hSteamDll) {
+        FreeLibrary(g_hSteamDll);
+        g_hSteamDll = nullptr;
+    }
+    g_pFriends = nullptr;
+    g_pNetworking = nullptr;
+}
+
+void Steam_RunCallbacks() {
+    if (g_steamActive && fn_RunCallbacks) {
+        fn_RunCallbacks();
+    }
+}
+
+bool Steam_SendP2P(uint64_t remoteSteamId, const void* data, int len, bool reliable) {
+    if (!g_steamActive || !g_pNetworking || !fn_SendP2PPacket || !remoteSteamId || !data || len <= 0) {
+        return false;
+    }
+    // k_EP2PSendUnreliable = 0, k_EP2PSendReliable = 2
+    int sendType = reliable ? 2 : 0;
+    return fn_SendP2PPacket(g_pNetworking, remoteSteamId, data, (uint32_t)len, sendType, STEAM_P2P_CHANNEL);
+}
+
+int Steam_ReadP2P(void* outBuf, int maxLen, uint64_t& outRemoteSteamId) {
+    outRemoteSteamId = 0;
+    if (!g_steamActive || !g_pNetworking || !fn_IsP2PPacketAvailable || !fn_ReadP2PPacket) {
+        return 0;
+    }
+    uint32_t avail = 0;
+    if (!fn_IsP2PPacketAvailable(g_pNetworking, &avail, STEAM_P2P_CHANNEL) || avail == 0) {
+        return 0;
+    }
+    uint32_t readBytes = 0;
+    uint64_t sender = 0;
+    if (!fn_ReadP2PPacket(g_pNetworking, outBuf, (uint32_t)maxLen, &readBytes, &sender, STEAM_P2P_CHANNEL)) {
+        return 0;
+    }
+    if (sender && fn_AcceptP2PSession) {
+        fn_AcceptP2PSession(g_pNetworking, sender);
+    }
+    outRemoteSteamId = sender;
+    return (int)readBytes;
+}
+
+int Steam_SendToSpacewarFriends(const void* data, int len) {
+    if (!g_steamActive || !g_pFriends || !fn_GetFriendCount || !fn_GetFriendByIndex || !fn_GetFriendGamePlayed) {
+        return 0;
+    }
+    int sent = 0;
+    const int k_EFriendFlagImmediate = 0x04;
+    int count = fn_GetFriendCount(g_pFriends, k_EFriendFlagImmediate);
+    for (int i = 0; i < count && i < 256; ++i) {
+        uint64_t fid = fn_GetFriendByIndex(g_pFriends, i, k_EFriendFlagImmediate);
+        if (!fid) continue;
+        SteamFriendGameInfo gi = {};
+        if (fn_GetFriendGamePlayed(g_pFriends, fid, &gi)) {
+            uint32_t appId = (uint32_t)(gi.gameID & 0xFFFFFFu);
+            if (appId == SPACEWAR_APP_ID) {
+                if (fn_AcceptP2PSession) fn_AcceptP2PSession(g_pNetworking, fid);
+                if (Steam_SendP2P(fid, data, len, false)) {
+                    ++sent;
+                }
+            }
+        }
+    }
+    return sent;
+}
+
+const char* Steam_GetPersonaName() {
+    return (g_steamActive && g_personaName[0]) ? g_personaName : nullptr;
+}
+
+} // namespace DWHD

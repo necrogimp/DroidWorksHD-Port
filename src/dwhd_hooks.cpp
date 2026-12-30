@@ -525,12 +525,45 @@ static LONG WINAPI Hook_RegQueryValueExA(HKEY hKey, LPCSTR lpValueName, LPDWORD 
         if (_stricmp(valName, "SourcePath") == 0 ||
             _stricmp(valName, "CD Path") == 0 ||
             _stricmp(valName, "CDPath") == 0) {
-            snprintf(outStr, sizeof(outStr), "%s\\", g_langDir[0] ? g_langDir : g_gameDir);
+            const char* baseDir = g_langDir[0] ? g_langDir : g_gameDir;
+            char cdTest[MAX_PATH];
+            snprintf(cdTest, sizeof(cdTest), "%s\\dwCD.gob", baseDir);
+            if (GetFileAttributesA(cdTest) != INVALID_FILE_ATTRIBUTES) {
+                snprintf(outStr, sizeof(outStr), "%s\\", baseDir);
+            } else {
+                // Classic install without dwCD.gob copied yet: check if any mounted CD/ISO drive has dwCD.gob
+                bool foundDrive = false;
+                DWORD drives = GetLogicalDrives();
+                for (int d = 0; d < 26; ++d) {
+                    if (!(drives & (1u << d))) continue;
+                    char probe[MAX_PATH];
+                    snprintf(probe, sizeof(probe), "%c:\\dwCD.gob", 'A' + d);
+                    if (GetFileAttributesA(probe) != INVALID_FILE_ATTRIBUTES) {
+                        snprintf(outStr, sizeof(outStr), "%c:\\", 'A' + d);
+                        foundDrive = true;
+                        break;
+                    }
+                    snprintf(probe, sizeof(probe), "%c:\\DroidWorks\\dwCD.gob", 'A' + d);
+                    if (GetFileAttributesA(probe) != INVALID_FILE_ATTRIBUTES) {
+                        snprintf(outStr, sizeof(outStr), "%c:\\DroidWorks\\", 'A' + d);
+                        foundDrive = true;
+                        break;
+                    }
+                }
+                if (!foundDrive) {
+                    snprintf(outStr, sizeof(outStr), "%s\\", baseDir);
+                }
+            }
         } else if (_stricmp(valName, "InstallPath") == 0 ||
                    _stricmp(valName, "InstallType") == 0) {
             snprintf(outStr, sizeof(outStr), "%s\\", g_gameDir);
         } else if (_stricmp(valName, "Executable") == 0) {
-            snprintf(outStr, sizeof(outStr), "%s\\%s", g_gameDir, g_isFrenchExe ? "DroidWorks_FR.exe" : "DroidWorks.exe");
+            char selfExe[MAX_PATH] = {};
+            if (GetModuleFileNameA(nullptr, selfExe, MAX_PATH) > 0) {
+                snprintf(outStr, sizeof(outStr), "%s", selfExe);
+            } else {
+                snprintf(outStr, sizeof(outStr), "%s\\DroidWorks.exe", g_gameDir);
+            }
         } else {
             DWHD_Log("NoCD RegQueryValueExA('%s') -> ERROR_FILE_NOT_FOUND", valName);
             return ERROR_FILE_NOT_FOUND;

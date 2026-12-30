@@ -165,13 +165,7 @@ static bool FindSourceFile(const char* fileName, char* outPath, size_t outSize) 
     return false;
 }
 
-static bool CreateDesktopShortcut(const char* targetExe, const char* workDir) {
-    char desktop[MAX_PATH] = {0};
-    if (FAILED(SHGetFolderPathA(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktop))) return false;
-
-    char lnkPath[MAX_PATH];
-    _snprintf_s(lnkPath, sizeof(lnkPath), _TRUNCATE, "%s\\Star Wars DroidWorks HD.lnk", desktop);
-
+static bool CreateShortcutAt(const char* lnkPath, const char* targetExe, const char* workDir) {
     IShellLinkA* psl = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
                                   IID_IShellLinkA, (LPVOID*)&psl);
@@ -191,6 +185,79 @@ static bool CreateDesktopShortcut(const char* targetExe, const char* workDir) {
     }
     psl->Release();
     return ok;
+}
+
+static bool CreateDesktopShortcut(const char* targetExe, const char* workDir) {
+    char desktop[MAX_PATH] = {0};
+    if (FAILED(SHGetFolderPathA(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktop))) return false;
+
+    char lnkPath[MAX_PATH];
+    _snprintf_s(lnkPath, sizeof(lnkPath), _TRUNCATE, "%s\\Star Wars DroidWorks HD.lnk", desktop);
+    return CreateShortcutAt(lnkPath, targetExe, workDir);
+}
+
+static void UpdateStartMenuShortcuts(const char* targetExe, const char* workDir) {
+    const int csidls[2] = { CSIDL_COMMON_PROGRAMS, CSIDL_PROGRAMS };
+    for (int i = 0; i < 2; ++i) {
+        char base[MAX_PATH] = {0};
+        if (FAILED(SHGetFolderPathA(nullptr, csidls[i], nullptr, 0, base))) continue;
+        char lnkPath[MAX_PATH];
+        _snprintf_s(lnkPath, sizeof(lnkPath), _TRUNCATE,
+                    "%s\\Lucas Learning\\Star Wars DroidWorks\\Star Wars DroidWorks.lnk", base);
+        if (FileExists(lnkPath)) {
+            CreateShortcutAt(lnkPath, targetExe, workDir);
+        }
+    }
+}
+
+static bool CopyDirectoryFiles(const char* srcDir, const char* dstDir) {
+    char search[MAX_PATH];
+    _snprintf_s(search, sizeof(search), _TRUNCATE, "%s\\*", srcDir);
+    WIN32_FIND_DATAA fd = {};
+    HANDLE hFind = FindFirstFileA(search, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return false;
+    CreateDirectoryA(dstDir, nullptr);
+    bool any = false;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        char s[MAX_PATH], d[MAX_PATH];
+        _snprintf_s(s, sizeof(s), _TRUNCATE, "%s\\%s", srcDir, fd.cFileName);
+        _snprintf_s(d, sizeof(d), _TRUNCATE, "%s\\%s", dstDir, fd.cFileName);
+        if (!FileExists(d)) {
+            if (CopyFileA(s, d, TRUE)) any = true;
+        }
+    } while (FindNextFileA(hFind, &fd));
+    FindClose(hFind);
+    return any;
+}
+
+// Copies dwCD.gob (+ Movie\) from any mounted CD/ISO drive if missing in install dir (enables full No-CD)
+static bool TryAutoCopyNoCdData(const char* installDir) {
+    char dstGob[MAX_PATH];
+    _snprintf_s(dstGob, sizeof(dstGob), _TRUNCATE, "%s\\dwCD.gob", installDir);
+    if (FileExists(dstGob)) return true;
+
+    DWORD drives = GetLogicalDrives();
+    for (int d = 0; d < 26; ++d) {
+        if (!(drives & (1u << d))) continue;
+        char roots[2][MAX_PATH];
+        _snprintf_s(roots[0], sizeof(roots[0]), _TRUNCATE, "%c:", 'A' + d);
+        _snprintf_s(roots[1], sizeof(roots[1]), _TRUNCATE, "%c:\\DroidWorks", 'A' + d);
+        for (int r = 0; r < 2; ++r) {
+            char srcGob[MAX_PATH];
+            _snprintf_s(srcGob, sizeof(srcGob), _TRUNCATE, "%s\\dwCD.gob", roots[r]);
+            if (FileExists(srcGob)) {
+                if (CopyFileA(srcGob, dstGob, FALSE)) {
+                    char srcMov[MAX_PATH], dstMov[MAX_PATH];
+                    _snprintf_s(srcMov, sizeof(srcMov), _TRUNCATE, "%s\\Movie", roots[r]);
+                    _snprintf_s(dstMov, sizeof(dstMov), _TRUNCATE, "%s\\Movie", installDir);
+                    CopyDirectoryFiles(srcMov, dstMov);
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 static void DoInstall(HWND hwnd) {
@@ -240,16 +307,37 @@ static void DoInstall(HWND hwnd) {
         CopyFileA(src, dst, FALSE);
     }
 
+    // Replace classic Launch.exe (backing up to Launch_orig.exe once) so ALL existing
+    // Windows Start Menu / Autorun shortcuts automatically open DroidWorksLauncher.exe!
+    char launcherExe[MAX_PATH];
+    _snprintf_s(launcherExe, sizeof(launcherExe), _TRUNCATE, "%s\\DroidWorksLauncher.exe", g_installDir);
+    char origLaunch[MAX_PATH], bakLaunch[MAX_PATH];
+    _snprintf_s(origLaunch, sizeof(origLaunch), _TRUNCATE, "%s\\Launch.exe", g_installDir);
+    _snprintf_s(bakLaunch, sizeof(bakLaunch), _TRUNCATE, "%s\\Launch_orig.exe", g_installDir);
+    if (FileExists(origLaunch) && !FileExists(bakLaunch)) {
+        CopyFileA(origLaunch, bakLaunch, TRUE);
+    }
+    CopyFileA(launcherExe, origLaunch, FALSE);
+
+    // Also update existing Windows Start Menu shortcut if present
+    UpdateStartMenuShortcuts(launcherExe, g_installDir);
+
     if (SendMessageA(g_hChkShortcut, BM_GETCHECK, 0, 0) == BST_CHECKED) {
-        char launcherExe[MAX_PATH];
-        _snprintf_s(launcherExe, sizeof(launcherExe), _TRUNCATE, "%s\\DroidWorksLauncher.exe", g_installDir);
         CreateDesktopShortcut(launcherExe, g_installDir);
     }
 
-    SetWindowTextA(g_hActionStatus,
-                   g_uiFrench
-                       ? "Patch installe avec succes ! Vous pouvez lancer le jeu."
-                       : "Patch installed successfully! You can now launch the game.");
+    bool hasNoCd = TryAutoCopyNoCdData(g_installDir);
+    if (hasNoCd) {
+        SetWindowTextA(g_hActionStatus,
+                       g_uiFrench
+                           ? "Patch + No-CD + raccourcis installes avec succes !"
+                           : "Patch + No-CD + shortcuts installed successfully!");
+    } else {
+        SetWindowTextA(g_hActionStatus,
+                       g_uiFrench
+                           ? "Patch installe ! (Astuce No-CD : copiez dwCD.gob du CD dans ce dossier)"
+                           : "Patch installed! (No-CD tip: copy dwCD.gob from the CD into this folder)");
+    }
     EnableWindow(g_hBtnLaunch, TRUE);
 }
 

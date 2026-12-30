@@ -6,9 +6,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
-set ROOT=%~dp0..
-set SRC=%ROOT%\src
-set OUT=%ROOT%\build
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+set "SRC=%ROOT%\src"
+set "OUT=%ROOT%\build"
 if not exist "%OUT%" mkdir "%OUT%"
 
 pushd "%OUT%"
@@ -25,15 +25,25 @@ if errorlevel 1 (
 )
 
 cl /nologo /O2 /MT /EHsc /W3 /D_CRT_SECURE_NO_WARNINGS ^
-   "%SRC%\dwhd_launcher.cpp" ^
+   "%SRC%\dwhd_launcher.cpp" "%SRC%\dwhd_updater.cpp" ^
    /Fe:"%OUT%\DroidWorksLauncher.exe" ^
-   /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib
+   /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib winhttp.lib
 if errorlevel 1 (
     popd
     echo LAUNCHER BUILD FAILED!
     exit /b 1
 )
+
+cl /nologo /O2 /MT /EHsc /W3 /D_CRT_SECURE_NO_WARNINGS ^
+   "%SRC%\dwhd_installer.cpp" "%SRC%\dwhd_updater.cpp" ^
+   /Fe:"%OUT%\DroidWorksHD-Installer.exe" ^
+   /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib winhttp.lib
+if errorlevel 1 (
+    popd
+    echo INSTALLER BUILD FAILED!
+    exit /b 1
+)
 popd
 
-echo BUILD SUCCEEDED: "%OUT%\ddraw.dll" + "%OUT%\DroidWorksLauncher.exe"
+echo BUILD SUCCEEDED: "%OUT%\ddraw.dll" + "%OUT%\DroidWorksLauncher.exe" + "%OUT%\DroidWorksHD-Installer.exe"
 exit /b 0

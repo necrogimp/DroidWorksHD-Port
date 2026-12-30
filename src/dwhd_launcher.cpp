@@ -1,17 +1,20 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <string.h>
+#include "dwhd_version.h"
+#include "dwhd_updater.h"
 
 // =========================================================================
-// DroidWorks HD Bilingual Launcher (FR / EN + Quick Co-op Settings)
+// DroidWorks HD Launcher (Auto-detect FR / EN + Co-op + GitHub Update Check)
 // Zero external dependencies, instant startup, updates DroidWorksHD.ini
 // =========================================================================
 
 enum ControlId {
-    ID_BTN_FR       = 101,
-    ID_BTN_EN       = 102,
+    ID_BTN_PLAY     = 101,
+    ID_BTN_UPDATE   = 102,
     ID_RADIO_SOLO   = 201,
     ID_RADIO_HOST   = 202,
     ID_RADIO_JOIN   = 203,
@@ -22,6 +25,11 @@ enum ControlId {
 
 static char g_dir[MAX_PATH] = {0};
 static char g_ini[MAX_PATH] = {0};
+static char g_targetExe[MAX_PATH] = {0};
+static char g_releaseUrl[512] = DWHD_RELEASES_URL;
+static bool g_isFrench = false;
+static int  g_detectedLang = -1; // 1 = FR, 0 = EN, -1 = unknown/missing
+
 static HBRUSH g_bgBrush = nullptr;
 static HBRUSH g_editBrush = nullptr;
 static HFONT g_fontTitle = nullptr;
@@ -35,9 +43,47 @@ static HWND g_hRadioJoin = nullptr;
 static HWND g_hEditName = nullptr;
 static HWND g_hEditIP = nullptr;
 static HWND g_hChkWin = nullptr;
+static HWND g_hStatusUpdate = nullptr;
+static HWND g_hBtnUpdate = nullptr;
 
-static void SaveSettingsToIni(const char* lang) {
-    WritePrivateProfileStringA("Gameplay", "Language", lang, g_ini);
+static void DetectGameExecutable() {
+    char cand1[MAX_PATH];
+    char cand2[MAX_PATH];
+    _snprintf_s(cand1, sizeof(cand1), _TRUNCATE, "%s\\DroidWorks.exe", g_dir);
+    _snprintf_s(cand2, sizeof(cand2), _TRUNCATE, "%s\\DroidWorks_FR.exe", g_dir);
+
+    int lang = DWHD_DetectExeLanguage(cand1);
+    if (lang >= 0) {
+        strncpy_s(g_targetExe, cand1, _TRUNCATE);
+        g_detectedLang = lang;
+        g_isFrench = (lang == 1);
+        return;
+    }
+
+    lang = DWHD_DetectExeLanguage(cand2);
+    if (lang >= 0) {
+        strncpy_s(g_targetExe, cand2, _TRUNCATE);
+        g_detectedLang = lang;
+        g_isFrench = (lang == 1);
+        return;
+    }
+
+    if (GetFileAttributesA(cand1) != INVALID_FILE_ATTRIBUTES) {
+        strncpy_s(g_targetExe, cand1, _TRUNCATE);
+    } else if (GetFileAttributesA(cand2) != INVALID_FILE_ATTRIBUTES) {
+        strncpy_s(g_targetExe, cand2, _TRUNCATE);
+    } else {
+        g_targetExe[0] = 0;
+    }
+
+    g_detectedLang = -1;
+    // Default UI language to OS locale if executable is unknown/missing
+    LANGID sysLang = GetUserDefaultUILanguage();
+    g_isFrench = (PRIMARYLANGID(sysLang) == LANG_FRENCH);
+}
+
+static void SaveSettingsToIni() {
+    WritePrivateProfileStringA("Gameplay", "Language", "auto", g_ini);
 
     const char* mpMode = "off";
     if (SendMessageA(g_hRadioHost, BM_GETCHECK, 0, 0) == BST_CHECKED) mpMode = "host";
@@ -56,29 +102,32 @@ static void SaveSettingsToIni(const char* lang) {
     WritePrivateProfileStringA("Display", "Windowed", winMode ? "1" : "0", g_ini);
 }
 
-static void LaunchGame(HWND hwnd, bool french) {
-    SaveSettingsToIni(french ? "fr" : "en");
+static void LaunchGame(HWND hwnd) {
+    SaveSettingsToIni();
 
-    char exePath[MAX_PATH];
-    _snprintf_s(exePath, sizeof(exePath), _TRUNCATE, "%s\\%s", g_dir,
-                french ? "DroidWorks_FR.exe" : "DroidWorks.exe");
-
-    if (GetFileAttributesA(exePath) == INVALID_FILE_ATTRIBUTES) {
-        // Fallback to DroidWorks.exe if FR exe is not present
-        _snprintf_s(exePath, sizeof(exePath), _TRUNCATE, "%s\\DroidWorks.exe", g_dir);
+    if (!g_targetExe[0] || GetFileAttributesA(g_targetExe) == INVALID_FILE_ATTRIBUTES) {
+        MessageBoxA(hwnd,
+                    g_isFrench
+                        ? "DroidWorks.exe est introuvable dans ce dossier.\nUtilisez DroidWorksHD-Installer.exe pour patcher votre installation."
+                        : "DroidWorks.exe was not found in this folder.\nUse DroidWorksHD-Installer.exe to patch your game installation.",
+                    "DroidWorks HD", MB_OK | MB_ICONERROR);
+        return;
     }
 
     STARTUPINFOA si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
-    if (CreateProcessA(exePath, nullptr, nullptr, nullptr, FALSE, 0, nullptr, g_dir, &si, &pi)) {
+    if (CreateProcessA(g_targetExe, nullptr, nullptr, nullptr, FALSE, 0, nullptr, g_dir, &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         PostQuitMessage(0);
     } else {
         char err[512];
         _snprintf_s(err, sizeof(err), _TRUNCATE,
-                    "Impossible de lancer :\n%s\n(Erreur Windows %lu)", exePath, GetLastError());
+                    g_isFrench
+                        ? "Impossible de lancer :\n%s\n(Erreur Windows %lu)"
+                        : "Unable to launch:\n%s\n(Windows Error %lu)",
+                    g_targetExe, GetLastError());
         MessageBoxA(hwnd, err, "DroidWorks HD", MB_OK | MB_ICONERROR);
     }
 }
@@ -101,58 +150,90 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             };
 
             mkLabel("STAR WARS : DROIDWORKS HD", 20, 14, 440, 28, g_fontTitle, SS_CENTER);
-            mkLabel("1080p 60 FPS  |  Edition Bilingue FR / EN  +  Co-op 2 Joueurs", 20, 44, 440, 20, g_fontSmall, SS_CENTER);
 
-            // Language Buttons
-            HWND btnFr = CreateWindowA("BUTTON", "JOUER EN FRANCAIS (VF)",
-                                       WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_DEFPUSHBUTTON,
-                                       28, 76, 204, 46, hwnd, (HMENU)ID_BTN_FR, nullptr, nullptr);
-            SendMessageA(btnFr, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+            char editionLine[128];
+            if (g_detectedLang == 1) {
+                _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
+                            "Version detectee : Francaise (v1.01)  |  Patch v%s", DWHD_VERSION);
+            } else if (g_detectedLang == 0) {
+                _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
+                            "Detected version: English (v1.0)  |  Patch v%s", DWHD_VERSION);
+            } else {
+                _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
+                            g_isFrench
+                                ? "Executable non reconnu / introuvable  |  Patch v%s"
+                                : "Executable unknown / missing  |  Patch v%s",
+                            DWHD_VERSION);
+            }
+            mkLabel(editionLine, 20, 44, 440, 20, g_fontSmall, SS_CENTER);
 
-            HWND btnEn = CreateWindowA("BUTTON", "PLAY IN ENGLISH (VO)",
-                                       WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                       248, 76, 204, 46, hwnd, (HMENU)ID_BTN_EN, nullptr, nullptr);
-            SendMessageA(btnEn, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+            // Single Play Button (no language choice)
+            HWND btnPlay = CreateWindowA("BUTTON",
+                                         g_isFrench ? "JOUER" : "PLAY",
+                                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_DEFPUSHBUTTON,
+                                         90, 76, 300, 46, hwnd, (HMENU)ID_BTN_PLAY, nullptr, nullptr);
+            SendMessageA(btnPlay, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
             // Multiplayer Mode
-            mkLabel("Mode de jeu :", 28, 138, 120, 20, g_fontBold);
+            mkLabel(g_isFrench ? "Mode de jeu :" : "Game mode:", 28, 138, 120, 20, g_fontBold);
             g_hRadioSolo = CreateWindowA("BUTTON", "Solo", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP,
-                                         28, 162, 85, 22, hwnd, (HMENU)ID_RADIO_SOLO, nullptr, nullptr);
-            g_hRadioHost = CreateWindowA("BUTTON", "Co-op : Heberger (F5)", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-                                         118, 162, 165, 22, hwnd, (HMENU)ID_RADIO_HOST, nullptr, nullptr);
-            g_hRadioJoin = CreateWindowA("BUTTON", "Co-op : Rejoindre (F6)", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-                                         288, 162, 170, 22, hwnd, (HMENU)ID_RADIO_JOIN, nullptr, nullptr);
+                                         28, 162, 75, 22, hwnd, (HMENU)ID_RADIO_SOLO, nullptr, nullptr);
+            g_hRadioHost = CreateWindowA("BUTTON",
+                                         g_isFrench ? "Co-op : Heberger (F5)" : "Co-op: Host (F5)",
+                                         WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
+                                         108, 162, 170, 22, hwnd, (HMENU)ID_RADIO_HOST, nullptr, nullptr);
+            g_hRadioJoin = CreateWindowA("BUTTON",
+                                         g_isFrench ? "Co-op : Rejoindre (F6)" : "Co-op: Join (F6)",
+                                         WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
+                                         284, 162, 172, 22, hwnd, (HMENU)ID_RADIO_JOIN, nullptr, nullptr);
             SendMessageA(g_hRadioSolo, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             SendMessageA(g_hRadioHost, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             SendMessageA(g_hRadioJoin, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
             // Name & IP inputs
-            mkLabel("Pseudo :", 28, 198, 65, 22, g_fontNormal);
-            g_hEditName = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "Joueur1",
+            mkLabel(g_isFrench ? "Pseudo :" : "Name:", 28, 198, 65, 22, g_fontNormal);
+            g_hEditName = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
+                                          g_isFrench ? "Joueur1" : "Player1",
                                           WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                           95, 195, 125, 24, hwnd, (HMENU)ID_EDIT_NAME, nullptr, nullptr);
             SendMessageA(g_hEditName, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
-            mkLabel("IP Hote :", 235, 198, 62, 22, g_fontNormal);
+            mkLabel(g_isFrench ? "IP Hote :" : "Host IP:", 235, 198, 62, 22, g_fontNormal);
             g_hEditIP = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "auto",
                                         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                         300, 195, 152, 24, hwnd, (HMENU)ID_EDIT_IP, nullptr, nullptr);
             SendMessageA(g_hEditIP, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
-            g_hChkWin = CreateWindowA("BUTTON", "Mode fenetre (sinon plein ecran 1080p sans bordure)",
+            g_hChkWin = CreateWindowA("BUTTON",
+                                      g_isFrench
+                                          ? "Mode fenetre (sinon plein ecran 1080p sans bordure)"
+                                          : "Windowed mode (otherwise borderless 1080p fullscreen)",
                                       WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
                                       28, 230, 420, 22, hwnd, (HMENU)ID_CHK_WINDOWED, nullptr, nullptr);
             SendMessageA(g_hChkWin, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
-            mkLabel("En jeu : F5 Heberger | F6 Rejoindre | F8 TP 2eme joueur | F9 HUD | F12 Capture",
-                    16, 262, 448, 20, g_fontSmall, SS_CENTER);
+            mkLabel(g_isFrench
+                        ? "En jeu : F5 Heberger | F6 Rejoindre | F8 TP 2eme joueur | F9 HUD | F12 Capture"
+                        : "In-game: F5 Host | F6 Join | F8 TP Player 2 | F9 HUD | F12 Screenshot",
+                    16, 260, 448, 20, g_fontSmall, SS_CENTER);
+
+            // Update status bar
+            g_hStatusUpdate = mkLabel(
+                g_isFrench ? "Verification des mises a jour GitHub..." : "Checking GitHub for updates...",
+                28, 286, 300, 22, g_fontSmall, SS_LEFT);
+            g_hBtnUpdate = CreateWindowA("BUTTON",
+                                         g_isFrench ? "Telecharger" : "Download",
+                                         WS_CHILD | BS_PUSHBUTTON,
+                                         334, 282, 118, 26, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
+            SendMessageA(g_hBtnUpdate, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
             // Load current settings from DroidWorksHD.ini
             char mpMode[16] = "off";
-            char name[32] = "Joueur1";
+            char name[32] = "Player1";
             char ip[64] = "auto";
             GetPrivateProfileStringA("Multiplayer", "Mode", "off", mpMode, sizeof(mpMode), g_ini);
-            GetPrivateProfileStringA("Multiplayer", "PlayerName", "Joueur1", name, sizeof(name), g_ini);
+            GetPrivateProfileStringA("Multiplayer", "PlayerName", g_isFrench ? "Joueur1" : "Player1",
+                                     name, sizeof(name), g_ini);
             GetPrivateProfileStringA("Multiplayer", "HostIP", "auto", ip, sizeof(ip), g_ini);
             int windowed = GetPrivateProfileIntA("Display", "Windowed", 0, g_ini);
 
@@ -164,6 +245,39 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             SetWindowTextA(g_hEditIP, ip);
             if (windowed) SendMessageA(g_hChkWin, BM_SETCHECK, BST_CHECKED, 0);
 
+            // Trigger async update check
+            DWHD_CheckForUpdatesAsync(hwnd);
+            return 0;
+        }
+        case WM_DWHD_UPDATE_RESULT: {
+            DWHDUpdateInfo* info = (DWHDUpdateInfo*)lParam;
+            if (info) {
+                char txt[256];
+                if (info->checked && info->updateAvailable) {
+                    strncpy_s(g_releaseUrl, info->releaseUrl, _TRUNCATE);
+                    _snprintf_s(txt, sizeof(txt), _TRUNCATE,
+                                g_isFrench
+                                    ? "Nouvelle mise a jour disponible : %s"
+                                    : "New update available: %s",
+                                info->latestTag);
+                    SetWindowTextA(g_hStatusUpdate, txt);
+                    ShowWindow(g_hBtnUpdate, SW_SHOW);
+                } else if (info->checked) {
+                    _snprintf_s(txt, sizeof(txt), _TRUNCATE,
+                                g_isFrench
+                                    ? "A jour (v%s - GitHub)"
+                                    : "Up to date (v%s - GitHub)",
+                                DWHD_VERSION);
+                    SetWindowTextA(g_hStatusUpdate, txt);
+                } else {
+                    _snprintf_s(txt, sizeof(txt), _TRUNCATE,
+                                g_isFrench
+                                    ? "Mise a jour non verifiee (hors ligne)"
+                                    : "Update check unavailable (offline)");
+                    SetWindowTextA(g_hStatusUpdate, txt);
+                }
+                delete info;
+            }
             return 0;
         }
         case WM_CTLCOLORSTATIC:
@@ -181,11 +295,11 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         }
         case WM_COMMAND: {
             int id = LOWORD(wParam);
-            if (id == ID_BTN_FR) {
-                LaunchGame(hwnd, true);
+            if (id == ID_BTN_PLAY) {
+                LaunchGame(hwnd);
                 return 0;
-            } else if (id == ID_BTN_EN) {
-                LaunchGame(hwnd, false);
+            } else if (id == ID_BTN_UPDATE) {
+                ShellExecuteA(hwnd, "open", g_releaseUrl, nullptr, nullptr, SW_SHOWNORMAL);
                 return 0;
             }
             break;
@@ -205,7 +319,6 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 }
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
-    // Enable DPI awareness for crisp text
     HMODULE hU32 = GetModuleHandleA("user32.dll");
     if (hU32) {
         typedef BOOL(WINAPI* PFN_DPI)();
@@ -218,6 +331,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     if (slash) *slash = 0;
     _snprintf_s(g_ini, sizeof(g_ini), _TRUNCATE, "%s\\DroidWorksHD.ini", g_dir);
 
+    DetectGameExecutable();
+
     WNDCLASSA wc = {};
     wc.lpfnWndProc = LauncherWndProc;
     wc.hInstance = hInst;
@@ -227,14 +342,17 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     RegisterClassA(&wc);
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rc = { 0, 0, 480, 294 };
+    RECT rc = { 0, 0, 480, 318 };
     AdjustWindowRect(&rc, style, FALSE);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
 
-    HWND hwnd = CreateWindowA("DroidWorksHDLauncher", "Star Wars: DroidWorks HD - Lanceur",
+    HWND hwnd = CreateWindowA("DroidWorksHDLauncher",
+                              g_isFrench
+                                  ? "Star Wars: DroidWorks HD - Lanceur"
+                                  : "Star Wars: DroidWorks HD - Launcher",
                               style, x, y, w, h, nullptr, nullptr, hInst, nullptr);
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);

@@ -1,0 +1,499 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <objbase.h>
+#include <stdio.h>
+#include <string.h>
+#include "dwhd_version.h"
+#include "dwhd_updater.h"
+
+// =========================================================================
+// DroidWorks HD Installer / Patcher
+// Auto-detects classic Star Wars: DroidWorks installation & language (FR/EN)
+// Installs only the HD overlay (zero copyrighted game files)
+// Checks GitHub Releases for newer versions
+// =========================================================================
+
+enum ControlId {
+    ID_EDIT_PATH    = 101,
+    ID_BTN_BROWSE   = 102,
+    ID_CHK_SHORTCUT = 103,
+    ID_BTN_INSTALL  = 104,
+    ID_BTN_LAUNCH   = 105,
+    ID_BTN_UPDATE   = 106
+};
+
+static char g_selfDir[MAX_PATH] = {0};
+static char g_installDir[MAX_PATH] = {0};
+static char g_releaseUrl[512] = DWHD_RELEASES_URL;
+static bool g_uiFrench = false;
+static int  g_detectedLang = -1;
+
+static HBRUSH g_bgBrush = nullptr;
+static HBRUSH g_editBrush = nullptr;
+static HFONT g_fontTitle = nullptr;
+static HFONT g_fontBold = nullptr;
+static HFONT g_fontNormal = nullptr;
+static HFONT g_fontSmall = nullptr;
+
+static HWND g_hEditPath = nullptr;
+static HWND g_hDetectStatus = nullptr;
+static HWND g_hChkShortcut = nullptr;
+static HWND g_hBtnInstall = nullptr;
+static HWND g_hBtnLaunch = nullptr;
+static HWND g_hActionStatus = nullptr;
+static HWND g_hUpdateStatus = nullptr;
+static HWND g_hBtnUpdate = nullptr;
+
+static bool FileExists(const char* p) {
+    DWORD a = GetFileAttributesA(p);
+    return (a != INVALID_FILE_ATTRIBUTES) && ((a & FILE_ATTRIBUTE_DIRECTORY) == 0);
+}
+
+static bool TryRegistryPath(HKEY root, const char* subkey, const char* valueName, char* outBuf, DWORD outSize) {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExA(root, subkey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) return false;
+    DWORD type = 0;
+    DWORD sz = outSize;
+    LONG r = RegQueryValueExA(hKey, valueName, nullptr, &type, (LPBYTE)outBuf, &sz);
+    RegCloseKey(hKey);
+    return (r == ERROR_SUCCESS && type == REG_SZ && outBuf[0] != 0);
+}
+
+static void AutoDetectInstallDir() {
+    char cand[MAX_PATH];
+
+    // 1. Check same folder as installer
+    _snprintf_s(cand, sizeof(cand), _TRUNCATE, "%s\\DroidWorks.exe", g_selfDir);
+    if (FileExists(cand)) {
+        strncpy_s(g_installDir, g_selfDir, _TRUNCATE);
+        return;
+    }
+
+    // 2. Check standard Lucas Learning paths
+    const char* defaults[] = {
+        "C:\\Program Files (x86)\\Lucas Learning\\Star Wars DroidWorks",
+        "C:\\Program Files\\Lucas Learning\\Star Wars DroidWorks",
+        "D:\\Program Files (x86)\\Lucas Learning\\Star Wars DroidWorks",
+        "D:\\Games\\Star Wars DroidWorks"
+    };
+    for (int i = 0; i < (int)(sizeof(defaults) / sizeof(defaults[0])); ++i) {
+        _snprintf_s(cand, sizeof(cand), _TRUNCATE, "%s\\DroidWorks.exe", defaults[i]);
+        if (FileExists(cand)) {
+            strncpy_s(g_installDir, defaults[i], _TRUNCATE);
+            return;
+        }
+    }
+
+    // 3. Check registry keys
+    const char* regKeys[] = {
+        "SOFTWARE\\WOW6432Node\\Lucas Learning\\Star Wars DroidWorks\\1.0",
+        "SOFTWARE\\Lucas Learning\\Star Wars DroidWorks\\1.0",
+        "SOFTWARE\\WOW6432Node\\Lucas Learning\\Star Wars DroidWorks",
+        "SOFTWARE\\Lucas Learning\\Star Wars DroidWorks"
+    };
+    for (int i = 0; i < (int)(sizeof(regKeys) / sizeof(regKeys[0])); ++i) {
+        char regPath[MAX_PATH] = {0};
+        if (TryRegistryPath(HKEY_LOCAL_MACHINE, regKeys[i], "Install Path", regPath, sizeof(regPath)) ||
+            TryRegistryPath(HKEY_LOCAL_MACHINE, regKeys[i], "Path", regPath, sizeof(regPath))) {
+            _snprintf_s(cand, sizeof(cand), _TRUNCATE, "%s\\DroidWorks.exe", regPath);
+            if (FileExists(cand)) {
+                strncpy_s(g_installDir, regPath, _TRUNCATE);
+                return;
+            }
+        }
+    }
+
+    strncpy_s(g_installDir, defaults[0], _TRUNCATE);
+}
+
+static void RefreshDetectionStatus() {
+    GetWindowTextA(g_hEditPath, g_installDir, sizeof(g_installDir));
+    size_t len = strlen(g_installDir);
+    while (len > 0 && (g_installDir[len - 1] == '\\' || g_installDir[len - 1] == '/' || g_installDir[len - 1] == ' ')) {
+        g_installDir[--len] = 0;
+    }
+
+    char exePath[MAX_PATH];
+    unsigned long ts = 0;
+    _snprintf_s(exePath, sizeof(exePath), _TRUNCATE, "%s\\DroidWorks.exe", g_installDir);
+    g_detectedLang = DWHD_DetectExeLanguage(exePath, &ts);
+
+    if (g_detectedLang == -1) {
+        _snprintf_s(exePath, sizeof(exePath), _TRUNCATE, "%s\\DroidWorks_FR.exe", g_installDir);
+        int frAlt = DWHD_DetectExeLanguage(exePath, &ts);
+        if (frAlt >= 0) g_detectedLang = frAlt;
+    }
+
+    char msg[256];
+    if (g_detectedLang == 1) {
+        _snprintf_s(msg, sizeof(msg), _TRUNCATE,
+                    g_uiFrench
+                        ? "Detecte : Star Wars DroidWorks - Edition Francaise (v1.01)"
+                        : "Detected: Star Wars DroidWorks - French Edition (v1.01)");
+        EnableWindow(g_hBtnInstall, TRUE);
+    } else if (g_detectedLang == 0) {
+        _snprintf_s(msg, sizeof(msg), _TRUNCATE,
+                    g_uiFrench
+                        ? "Detecte : Star Wars DroidWorks - Edition Anglaise (v1.0)"
+                        : "Detected: Star Wars DroidWorks - English Edition (v1.0)");
+        EnableWindow(g_hBtnInstall, TRUE);
+    } else if (ts != 0) {
+        _snprintf_s(msg, sizeof(msg), _TRUNCATE,
+                    g_uiFrench
+                        ? "DroidWorks.exe inconnu (PE timestamp 0x%08lX)"
+                        : "Unknown DroidWorks.exe (PE timestamp 0x%08lX)",
+                    ts);
+        EnableWindow(g_hBtnInstall, FALSE);
+    } else {
+        _snprintf_s(msg, sizeof(msg), _TRUNCATE,
+                    g_uiFrench
+                        ? "DroidWorks.exe introuvable dans ce dossier."
+                        : "DroidWorks.exe not found in this folder.");
+        EnableWindow(g_hBtnInstall, FALSE);
+    }
+    SetWindowTextA(g_hDetectStatus, msg);
+}
+
+static bool FindSourceFile(const char* fileName, char* outPath, size_t outSize) {
+    _snprintf_s(outPath, outSize, _TRUNCATE, "%s\\patch\\%s", g_selfDir, fileName);
+    if (FileExists(outPath)) return true;
+    _snprintf_s(outPath, outSize, _TRUNCATE, "%s\\%s", g_selfDir, fileName);
+    if (FileExists(outPath)) return true;
+    return false;
+}
+
+static bool CreateDesktopShortcut(const char* targetExe, const char* workDir) {
+    char desktop[MAX_PATH] = {0};
+    if (FAILED(SHGetFolderPathA(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktop))) return false;
+
+    char lnkPath[MAX_PATH];
+    _snprintf_s(lnkPath, sizeof(lnkPath), _TRUNCATE, "%s\\Star Wars DroidWorks HD.lnk", desktop);
+
+    IShellLinkA* psl = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_IShellLinkA, (LPVOID*)&psl);
+    if (FAILED(hr) || !psl) return false;
+
+    psl->SetPath(targetExe);
+    psl->SetWorkingDirectory(workDir);
+    psl->SetDescription("Star Wars: DroidWorks HD");
+
+    IPersistFile* ppf = nullptr;
+    bool ok = false;
+    if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, (LPVOID*)&ppf)) && ppf) {
+        WCHAR wLnk[MAX_PATH];
+        MultiByteToWideChar(CP_ACP, 0, lnkPath, -1, wLnk, MAX_PATH);
+        ok = SUCCEEDED(ppf->Save(wLnk, TRUE));
+        ppf->Release();
+    }
+    psl->Release();
+    return ok;
+}
+
+static void DoInstall(HWND hwnd) {
+    RefreshDetectionStatus();
+    if (g_detectedLang < 0) return;
+
+    const char* required[] = { "ddraw.dll", "DroidWorksLauncher.exe" };
+    char src[MAX_PATH];
+    char dst[MAX_PATH];
+
+    for (int i = 0; i < 2; ++i) {
+        if (!FindSourceFile(required[i], src, sizeof(src))) {
+            char err[512];
+            _snprintf_s(err, sizeof(err), _TRUNCATE,
+                        g_uiFrench
+                            ? "Fichier source manquant : %s\nPlacez le patch dans le meme dossier ou dans patch\\"
+                            : "Missing source file: %s\nPlace the patch files in the same folder or in patch\\",
+                        required[i]);
+            MessageBoxA(hwnd, err, "DroidWorks HD Installer", MB_OK | MB_ICONERROR);
+            return;
+        }
+        _snprintf_s(dst, sizeof(dst), _TRUNCATE, "%s\\%s", g_installDir, required[i]);
+        if (!CopyFileA(src, dst, FALSE)) {
+            DWORD e = GetLastError();
+            char err[512];
+            _snprintf_s(err, sizeof(err), _TRUNCATE,
+                        g_uiFrench
+                            ? "Impossible de copier %s\n(Erreur Windows %lu)\n\nSi le jeu est dans Program Files, lancez l'installateur en tant qu'administrateur."
+                            : "Unable to copy %s\n(Windows Error %lu)\n\nIf the game is in Program Files, run the installer as Administrator.",
+                        dst, e);
+            MessageBoxA(hwnd, err, "DroidWorks HD Installer", MB_OK | MB_ICONERROR);
+            return;
+        }
+    }
+
+    // Copy DroidWorksHD.ini only if not already present (preserve existing user config)
+    _snprintf_s(dst, sizeof(dst), _TRUNCATE, "%s\\DroidWorksHD.ini", g_installDir);
+    if (!FileExists(dst) && FindSourceFile("DroidWorksHD.ini", src, sizeof(src))) {
+        CopyFileA(src, dst, TRUE);
+    }
+
+    // Ensure Language=auto so the launcher/DLL always follow the installed game
+    WritePrivateProfileStringA("Gameplay", "Language", "auto", dst);
+
+    if (FindSourceFile("LISEZMOI_FR.txt", src, sizeof(src))) {
+        _snprintf_s(dst, sizeof(dst), _TRUNCATE, "%s\\LISEZMOI_FR.txt", g_installDir);
+        CopyFileA(src, dst, FALSE);
+    }
+
+    if (SendMessageA(g_hChkShortcut, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+        char launcherExe[MAX_PATH];
+        _snprintf_s(launcherExe, sizeof(launcherExe), _TRUNCATE, "%s\\DroidWorksLauncher.exe", g_installDir);
+        CreateDesktopShortcut(launcherExe, g_installDir);
+    }
+
+    SetWindowTextA(g_hActionStatus,
+                   g_uiFrench
+                       ? "Patch installe avec succes ! Vous pouvez lancer le jeu."
+                       : "Patch installed successfully! You can now launch the game.");
+    EnableWindow(g_hBtnLaunch, TRUE);
+}
+
+static void BrowseForFolder(HWND hwnd) {
+    BROWSEINFOA bi = {};
+    bi.hwndOwner = hwnd;
+    bi.lpszTitle = g_uiFrench
+                       ? "Selectionnez le dossier d'installation de Star Wars DroidWorks"
+                       : "Select the Star Wars DroidWorks installation folder";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
+    if (pidl) {
+        char path[MAX_PATH];
+        if (SHGetPathFromIDListA(pidl, path)) {
+            SetWindowTextA(g_hEditPath, path);
+            RefreshDetectionStatus();
+        }
+        CoTaskMemFree(pidl);
+    }
+}
+
+static void LaunchPatchedGame(HWND hwnd) {
+    char launcherExe[MAX_PATH];
+    _snprintf_s(launcherExe, sizeof(launcherExe), _TRUNCATE, "%s\\DroidWorksLauncher.exe", g_installDir);
+    STARTUPINFOA si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessA(launcherExe, nullptr, nullptr, nullptr, FALSE, 0, nullptr, g_installDir, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        PostQuitMessage(0);
+    } else {
+        MessageBoxA(hwnd,
+                    g_uiFrench ? "Impossible de lancer DroidWorksLauncher.exe." : "Unable to launch DroidWorksLauncher.exe.",
+                    "DroidWorks HD Installer", MB_OK | MB_ICONERROR);
+    }
+}
+
+static LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_CREATE: {
+            g_bgBrush = CreateSolidBrush(RGB(14, 20, 32));
+            g_editBrush = CreateSolidBrush(RGB(24, 34, 52));
+            g_fontTitle  = CreateFontA(22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            g_fontBold   = CreateFontA(15, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            g_fontNormal = CreateFontA(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            g_fontSmall  = CreateFontA(13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+
+            auto mkLabel = [&](const char* txt, int x, int y, int w, int h, HFONT f, int style = 0) {
+                HWND ctl = CreateWindowA("STATIC", txt, WS_CHILD | WS_VISIBLE | style,
+                                         x, y, w, h, hwnd, nullptr, nullptr, nullptr);
+                SendMessageA(ctl, WM_SETFONT, (WPARAM)f, TRUE);
+                return ctl;
+            };
+
+            mkLabel("STAR WARS : DROIDWORKS HD", 20, 14, 480, 26, g_fontTitle, SS_CENTER);
+            char sub[128];
+            _snprintf_s(sub, sizeof(sub), _TRUNCATE,
+                        g_uiFrench
+                            ? "Installateur / Patcher v%s  (Auto-detection FR / EN)"
+                            : "Installer / Patcher v%s  (Auto-detect FR / EN)",
+                        DWHD_VERSION);
+            mkLabel(sub, 20, 42, 480, 20, g_fontSmall, SS_CENTER);
+
+            mkLabel(g_uiFrench ? "Dossier du jeu original :" : "Original game folder:",
+                    24, 74, 300, 20, g_fontBold);
+
+            g_hEditPath = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", g_installDir,
+                                          WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                          24, 98, 372, 26, hwnd, (HMENU)ID_EDIT_PATH, nullptr, nullptr);
+            SendMessageA(g_hEditPath, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+
+            HWND btnBrowse = CreateWindowA("BUTTON", g_uiFrench ? "Parcourir..." : "Browse...",
+                                           WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                           404, 97, 92, 28, hwnd, (HMENU)ID_BTN_BROWSE, nullptr, nullptr);
+            SendMessageA(btnBrowse, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+
+            g_hDetectStatus = mkLabel("", 24, 134, 472, 22, g_fontSmall);
+
+            g_hChkShortcut = CreateWindowA("BUTTON",
+                                           g_uiFrench
+                                               ? "Creer un raccourci sur le Bureau"
+                                               : "Create a Desktop shortcut",
+                                           WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                           24, 162, 320, 22, hwnd, (HMENU)ID_CHK_SHORTCUT, nullptr, nullptr);
+            SendMessageA(g_hChkShortcut, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+            SendMessageA(g_hChkShortcut, BM_SETCHECK, BST_CHECKED, 0);
+
+            g_hBtnInstall = CreateWindowA("BUTTON",
+                                          g_uiFrench ? "INSTALLER / PATCHER" : "INSTALL / PATCH",
+                                          WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_DEFPUSHBUTTON,
+                                          24, 198, 250, 40, hwnd, (HMENU)ID_BTN_INSTALL, nullptr, nullptr);
+            SendMessageA(g_hBtnInstall, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+
+            g_hBtnLaunch = CreateWindowA("BUTTON",
+                                         g_uiFrench ? "Lancer le jeu" : "Launch game",
+                                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_DISABLED,
+                                         290, 198, 206, 40, hwnd, (HMENU)ID_BTN_LAUNCH, nullptr, nullptr);
+            SendMessageA(g_hBtnLaunch, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+
+            g_hActionStatus = mkLabel("", 24, 248, 472, 22, g_fontSmall);
+
+            g_hUpdateStatus = mkLabel(
+                g_uiFrench ? "Verification des mises a jour GitHub..." : "Checking GitHub for updates...",
+                24, 276, 336, 22, g_fontSmall);
+            g_hBtnUpdate = CreateWindowA("BUTTON",
+                                         g_uiFrench ? "Telecharger" : "Download",
+                                         WS_CHILD | BS_PUSHBUTTON,
+                                         368, 272, 128, 26, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
+            SendMessageA(g_hBtnUpdate, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
+
+            RefreshDetectionStatus();
+            DWHD_CheckForUpdatesAsync(hwnd);
+            return 0;
+        }
+        case WM_DWHD_UPDATE_RESULT: {
+            DWHDUpdateInfo* info = (DWHDUpdateInfo*)lParam;
+            if (info) {
+                char txt[256];
+                if (info->checked && info->updateAvailable) {
+                    strncpy_s(g_releaseUrl, info->releaseUrl, _TRUNCATE);
+                    _snprintf_s(txt, sizeof(txt), _TRUNCATE,
+                                g_uiFrench
+                                    ? "Nouvelle version disponible : %s"
+                                    : "New version available: %s",
+                                info->latestTag);
+                    SetWindowTextA(g_hUpdateStatus, txt);
+                    ShowWindow(g_hBtnUpdate, SW_SHOW);
+                } else if (info->checked) {
+                    _snprintf_s(txt, sizeof(txt), _TRUNCATE,
+                                g_uiFrench
+                                    ? "A jour (v%s - GitHub)"
+                                    : "Up to date (v%s - GitHub)",
+                                DWHD_VERSION);
+                    SetWindowTextA(g_hUpdateStatus, txt);
+                } else {
+                    SetWindowTextA(g_hUpdateStatus,
+                                   g_uiFrench
+                                       ? "Mise a jour non verifiee (hors ligne)"
+                                       : "Update check unavailable (offline)");
+                }
+                delete info;
+            }
+            return 0;
+        }
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN: {
+            HDC hdc = (HDC)wParam;
+            SetTextColor(hdc, RGB(220, 236, 255));
+            SetBkColor(hdc, RGB(14, 20, 32));
+            return (LRESULT)g_bgBrush;
+        }
+        case WM_CTLCOLOREDIT: {
+            HDC hdc = (HDC)wParam;
+            SetTextColor(hdc, RGB(240, 248, 255));
+            SetBkColor(hdc, RGB(24, 34, 52));
+            return (LRESULT)g_editBrush;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wParam);
+            int code = HIWORD(wParam);
+            if (id == ID_EDIT_PATH && code == EN_CHANGE) {
+                RefreshDetectionStatus();
+                return 0;
+            } else if (id == ID_BTN_BROWSE) {
+                BrowseForFolder(hwnd);
+                return 0;
+            } else if (id == ID_BTN_INSTALL) {
+                DoInstall(hwnd);
+                return 0;
+            } else if (id == ID_BTN_LAUNCH) {
+                LaunchPatchedGame(hwnd);
+                return 0;
+            } else if (id == ID_BTN_UPDATE) {
+                ShellExecuteA(hwnd, "open", g_releaseUrl, nullptr, nullptr, SW_SHOWNORMAL);
+                return 0;
+            }
+            break;
+        }
+        case WM_DESTROY: {
+            if (g_bgBrush) DeleteObject(g_bgBrush);
+            if (g_editBrush) DeleteObject(g_editBrush);
+            if (g_fontTitle) DeleteObject(g_fontTitle);
+            if (g_fontBold) DeleteObject(g_fontBold);
+            if (g_fontNormal) DeleteObject(g_fontNormal);
+            if (g_fontSmall) DeleteObject(g_fontSmall);
+            PostQuitMessage(0);
+            return 0;
+        }
+    }
+    return DefWindowProcA(hwnd, msg, wParam, lParam);
+}
+
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    HMODULE hU32 = GetModuleHandleA("user32.dll");
+    if (hU32) {
+        typedef BOOL(WINAPI* PFN_DPI)();
+        auto fn = (PFN_DPI)GetProcAddress(hU32, "SetProcessDPIAware");
+        if (fn) fn();
+    }
+
+    LANGID sysLang = GetUserDefaultUILanguage();
+    g_uiFrench = (PRIMARYLANGID(sysLang) == LANG_FRENCH);
+
+    GetModuleFileNameA(nullptr, g_selfDir, MAX_PATH);
+    char* slash = strrchr(g_selfDir, '\\');
+    if (slash) *slash = 0;
+
+    AutoDetectInstallDir();
+
+    WNDCLASSA wc = {};
+    wc.lpfnWndProc = InstallerWndProc;
+    wc.hInstance = hInst;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = CreateSolidBrush(RGB(14, 20, 32));
+    wc.lpszClassName = "DroidWorksHDInstaller";
+    RegisterClassA(&wc);
+
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT rc = { 0, 0, 520, 312 };
+    AdjustWindowRect(&rc, style, FALSE);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
+    int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
+
+    HWND hwnd = CreateWindowA("DroidWorksHDInstaller",
+                              g_uiFrench
+                                  ? "Star Wars: DroidWorks HD - Installateur"
+                                  : "Star Wars: DroidWorks HD - Installer",
+                              style, x, y, w, h, nullptr, nullptr, hInst, nullptr);
+    ShowWindow(hwnd, nCmdShow);
+    UpdateWindow(hwnd);
+
+    MSG msg;
+    while (GetMessageA(&msg, nullptr, 0, 0)) {
+        if (!IsDialogMessageA(hwnd, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+    }
+
+    CoUninitialize();
+    return 0;
+}

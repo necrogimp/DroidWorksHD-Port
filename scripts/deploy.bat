@@ -1,7 +1,7 @@
 @echo off
 setlocal
-set ROOT=%~dp0..
-set TARGET=D:\Star Wars DroidWorks HD
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+for %%I in ("%ROOT%\..\Star Wars DroidWorks HD") do set "TARGET=%%~fI"
 if not "%~1"=="" set TARGET=%~1
 
 call "%~dp0build.bat"

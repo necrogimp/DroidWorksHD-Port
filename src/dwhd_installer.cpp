@@ -6,6 +6,8 @@
 #include <objbase.h>
 #include <stdio.h>
 #include <string.h>
+#include <vector>
+#include <string>
 #include "dwhd_version.h"
 #include "dwhd_updater.h"
 
@@ -260,6 +262,149 @@ static bool TryAutoCopyNoCdData(const char* installDir) {
     return false;
 }
 
+// Validates that a candidate steam_api.dll is 32-bit x86 and exports the flat C API we use
+static bool IsCompatibleSteamApi32(const char* dllPath) {
+    HANDLE hFile = CreateFileA(dllPath, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return false;
+    DWORD sz = GetFileSize(hFile, nullptr);
+    if (sz == INVALID_FILE_SIZE || sz < 65536 || sz > 2 * 1024 * 1024) {
+        CloseHandle(hFile);
+        return false;
+    }
+    std::vector<char> buf(sz);
+    DWORD read = 0;
+    bool ok = ReadFile(hFile, buf.data(), sz, &read, nullptr) && read == sz;
+    CloseHandle(hFile);
+    if (!ok) return false;
+
+    const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)buf.data();
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || (DWORD)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS32) > sz) {
+        return false;
+    }
+    const IMAGE_NT_HEADERS32* nt = (const IMAGE_NT_HEADERS32*)(buf.data() + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386) {
+        return false;
+    }
+
+    auto hasStr = [&](const char* needle) -> bool {
+        size_t nlen = strlen(needle);
+        for (size_t i = 0; i + nlen <= sz; ++i) {
+            if (memcmp(buf.data() + i, needle, nlen) == 0) return true;
+        }
+        return false;
+    };
+
+    return hasStr("SteamAPI_ISteamNetworking_SendP2PPacket") &&
+           hasStr("SteamAPI_ISteamFriends_GetPersonaName") &&
+           (hasStr("SteamAPI_InitFlat") || hasStr("SteamAPI_Init"));
+}
+
+static bool FindSteamApiInDir(const char* dir, int depth, char* outPath, size_t outSz) {
+    if (depth < 0) return false;
+    char direct[MAX_PATH];
+    _snprintf_s(direct, sizeof(direct), _TRUNCATE, "%s\\steam_api.dll", dir);
+    if (FileExists(direct) && IsCompatibleSteamApi32(direct)) {
+        strncpy_s(outPath, outSz, direct, _TRUNCATE);
+        return true;
+    }
+    if (depth == 0) return false;
+
+    char search[MAX_PATH];
+    _snprintf_s(search, sizeof(search), _TRUNCATE, "%s\\*", dir);
+    WIN32_FIND_DATAA fd = {};
+    HANDLE hFind = FindFirstFileA(search, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return false;
+
+    bool found = false;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (fd.cFileName[0] == '.') continue;
+        char sub[MAX_PATH];
+        _snprintf_s(sub, sizeof(sub), _TRUNCATE, "%s\\%s", dir, fd.cFileName);
+        if (FindSteamApiInDir(sub, depth - 1, outPath, outSz)) {
+            found = true;
+            break;
+        }
+    } while (FindNextFileA(hFind, &fd));
+    FindClose(hFind);
+    return found;
+}
+
+static void ParseSteamLibraryFoldersVdf(const char* steamRoot, std::vector<std::string>& outLibs) {
+    char vdfPath[MAX_PATH];
+    _snprintf_s(vdfPath, sizeof(vdfPath), _TRUNCATE, "%s\\steamapps\\libraryfolders.vdf", steamRoot);
+    FILE* f = nullptr;
+    if (fopen_s(&f, vdfPath, "rb") != 0 || !f) return;
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        const char* p = strstr(line, "\"path\"");
+        if (!p) continue;
+        p += 6;
+        const char* q1 = strchr(p, '"');
+        if (!q1) continue;
+        const char* q2 = strchr(q1 + 1, '"');
+        if (!q2) continue;
+        std::string raw(q1 + 1, (size_t)(q2 - (q1 + 1)));
+        std::string norm;
+        for (size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == '\\' && i + 1 < raw.size() && raw[i + 1] == '\\') {
+                norm.push_back('\\');
+                ++i;
+            } else if (raw[i] == '/') {
+                norm.push_back('\\');
+            } else {
+                norm.push_back(raw[i]);
+            }
+        }
+        if (!norm.empty()) outLibs.push_back(norm);
+    }
+    fclose(f);
+}
+
+// Auto-locates a compatible 32-bit steam_api.dll from the user's local Steam library
+static bool TryAutoCopySteamApiDll(const char* installDir) {
+    char dstDll[MAX_PATH];
+    _snprintf_s(dstDll, sizeof(dstDll), _TRUNCATE, "%s\\steam_api.dll", installDir);
+    if (FileExists(dstDll)) return true;
+
+    std::vector<std::string> steamRoots;
+    char regBuf[MAX_PATH] = {};
+    if (TryRegistryPath(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath", regBuf, sizeof(regBuf))) {
+        for (char* c = regBuf; *c; ++c) if (*c == '/') *c = '\\';
+        steamRoots.push_back(regBuf);
+    }
+    if (TryRegistryPath(HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Valve\\Steam", "InstallPath", regBuf, sizeof(regBuf))) {
+        steamRoots.push_back(regBuf);
+    }
+    if (TryRegistryPath(HKEY_LOCAL_MACHINE, "SOFTWARE\\Valve\\Steam", "InstallPath", regBuf, sizeof(regBuf))) {
+        steamRoots.push_back(regBuf);
+    }
+    steamRoots.push_back("C:\\Program Files (x86)\\Steam");
+    steamRoots.push_back("D:\\SteamLibrary");
+    steamRoots.push_back("E:\\SteamLibrary");
+
+    std::vector<std::string> libraries;
+    for (const auto& r : steamRoots) {
+        libraries.push_back(r);
+        ParseSteamLibraryFoldersVdf(r.c_str(), libraries);
+    }
+
+    char foundDll[MAX_PATH] = {};
+    for (const auto& lib : libraries) {
+        char commonDir[MAX_PATH];
+        _snprintf_s(commonDir, sizeof(commonDir), _TRUNCATE, "%s\\steamapps\\common", lib.c_str());
+        DWORD attr = GetFileAttributesA(commonDir);
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (FindSteamApiInDir(commonDir, 3, foundDll, sizeof(foundDll))) {
+            if (CopyFileA(foundDll, dstDll, FALSE)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static void DoInstall(HWND hwnd) {
     RefreshDetectionStatus();
     if (g_detectedLang < 0) return;
@@ -327,11 +472,22 @@ static void DoInstall(HWND hwnd) {
     }
 
     bool hasNoCd = TryAutoCopyNoCdData(g_installDir);
-    if (hasNoCd) {
+    bool hasSteamDll = TryAutoCopySteamApiDll(g_installDir);
+    if (hasNoCd && hasSteamDll) {
+        SetWindowTextA(g_hActionStatus,
+                       g_uiFrench
+                           ? "Patch + No-CD + Steam Spacewar + raccourcis installes !"
+                           : "Patch + No-CD + Steam Spacewar + shortcuts installed!");
+    } else if (hasNoCd) {
         SetWindowTextA(g_hActionStatus,
                        g_uiFrench
                            ? "Patch + No-CD + raccourcis installes avec succes !"
                            : "Patch + No-CD + shortcuts installed successfully!");
+    } else if (hasSteamDll) {
+        SetWindowTextA(g_hActionStatus,
+                       g_uiFrench
+                           ? "Patch + Steam Spacewar installes ! (No-CD: copiez dwCD.gob)"
+                           : "Patch + Steam Spacewar installed! (No-CD: copy dwCD.gob)");
     } else {
         SetWindowTextA(g_hActionStatus,
                        g_uiFrench

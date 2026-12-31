@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <objbase.h>
 #include <stdio.h>
 #include <string.h>
@@ -498,6 +499,50 @@ static void DoInstall(HWND hwnd) {
 }
 
 static void BrowseForFolder(HWND hwnd) {
+    IFileOpenDialog* pDlg = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&pDlg));
+    if (SUCCEEDED(hr) && pDlg) {
+        DWORD opts = 0;
+        if (SUCCEEDED(pDlg->GetOptions(&opts))) {
+            pDlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        }
+        pDlg->SetTitle(g_uiFrench
+                           ? L"Selectionnez le dossier d'installation de Star Wars DroidWorks"
+                           : L"Select the Star Wars DroidWorks installation folder");
+
+        // Pre-open at the currently entered folder if it exists
+        if (g_installDir[0]) {
+            WCHAR wInit[MAX_PATH] = {};
+            MultiByteToWideChar(CP_ACP, 0, g_installDir, -1, wInit, MAX_PATH);
+            IShellItem* pInitItem = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(wInit, nullptr, IID_PPV_ARGS(&pInitItem))) && pInitItem) {
+                pDlg->SetFolder(pInitItem);
+                pInitItem->Release();
+            }
+        }
+
+        if (SUCCEEDED(pDlg->Show(hwnd))) {
+            IShellItem* pItem = nullptr;
+            if (SUCCEEDED(pDlg->GetResult(&pItem)) && pItem) {
+                PWSTR pszPath = nullptr;
+                if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszPath)) && pszPath) {
+                    char pathA[MAX_PATH] = {};
+                    WideCharToMultiByte(CP_ACP, 0, pszPath, -1, pathA, MAX_PATH, nullptr, nullptr);
+                    if (pathA[0]) {
+                        SetWindowTextA(g_hEditPath, pathA);
+                        RefreshDetectionStatus();
+                    }
+                    CoTaskMemFree(pszPath);
+                }
+                pItem->Release();
+            }
+        }
+        pDlg->Release();
+        return;
+    }
+
+    // Fallback to legacy dialog only if IFileOpenDialog is unavailable
     BROWSEINFOA bi = {};
     bi.hwndOwner = hwnd;
     bi.lpszTitle = g_uiFrench

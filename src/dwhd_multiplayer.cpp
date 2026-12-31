@@ -121,6 +121,7 @@ static DWORD        g_lastRxMs = 0;
 static DWORD        g_lastStateTxMs = 0;
 static DWORD        g_lastObjTxMs = 0;
 static DWORD        g_lastGoalTxMs = 0;
+static DWORD        g_lastPushTxMs = 0;
 static DWORD        g_lastDiscoverTxMs = 0;
 static DWORD        g_lastEchoPeerTs = 0;
 static int          g_pingMs = 0;
@@ -1786,6 +1787,28 @@ static void HandleIncomingPacket(const uint8_t* buf, int n, int transportKind, u
             }
             break;
         }
+        case MP_PKT_PUSH: {
+            if (n >= (int)sizeof(MPPushPacket)) {
+                const MPPushPacket* pp = (const MPPushPacket*)buf;
+                g_lastRxMs = now;
+#ifndef DWHD_MP_HEADLESS_TEST
+                if (g_localInMission && g_trackedLocalPlayer && pp->levelHash == g_localLevelHash &&
+                    IsFinite3(pp->impulse)) {
+                    __try {
+                        float ix = std::max(-0.45f, std::min(0.45f, pp->impulse[0]));
+                        float iy = std::max(-0.45f, std::min(0.45f, pp->impulse[1]));
+                        float iz = std::max(-0.10f, std::min(0.20f, pp->impulse[2]));
+                        RdVec3& vel = ThingVel(g_trackedLocalPlayer);
+                        vel.x = std::max(-1.8f, std::min(1.8f, vel.x + ix));
+                        vel.y = std::max(-1.8f, std::min(1.8f, vel.y + iy));
+                        vel.z = std::max(-1.8f, std::min(1.8f, vel.z + iz));
+                    } __except(EXCEPTION_EXECUTE_HANDLER) {
+                    }
+                }
+#endif
+            }
+            break;
+        }
         case MP_PKT_BYE: {
             if (g_connected) {
                 SetToast("%s s'est deconnecte.", g_peerName);
@@ -2053,6 +2076,47 @@ void MP_OnGameTick() {
             float dt = *(float*)ADDR_SITH_DELTA_SECONDS;
             if (!isfinite(dt) || dt <= 0.0f || dt > 0.1f) dt = 0.01667f;
             UpdateRemoteDroidTransform(world, dt);
+
+            // Co-op droid-to-droid pushing (works consistently on flat ground AND slopes!)
+            DWORD nowPush = GetTickCount();
+            if (g_hasPeerAddr && (nowPush - g_lastPushTxMs) >= 33) {
+                __try {
+                    RdVec3 lPos = ThingPos(localPlayer);
+                    RdVec3 lVel = ThingVel(localPlayer);
+                    float dx = g_remoteCurPos[0] - lPos.x;
+                    float dy = g_remoteCurPos[1] - lPos.y;
+                    float dz = g_remoteCurPos[2] - lPos.z;
+                    float distXY = sqrtf(dx * dx + dy * dy);
+                    float rLocal  = ThingCollideSize(localPlayer);
+                    float rRemote = ThingCollideSize(g_remoteThing);
+                    if (!isfinite(rLocal)  || rLocal  < 0.05f || rLocal  > 0.5f) rLocal  = 0.15f;
+                    if (!isfinite(rRemote) || rRemote < 0.05f || rRemote > 0.5f) rRemote = 0.15f;
+                    float touchDist = rLocal + rRemote + 0.08f;
+
+                    if (distXY > 0.005f && distXY < touchDist && fabsf(dz) < 0.45f) {
+                        float nx = dx / distXY;
+                        float ny = dy / distXY;
+                        float approachSpeed = lVel.x * nx + lVel.y * ny;
+                        if (approachSpeed > 0.04f) {
+                            g_lastPushTxMs = nowPush;
+                            float mag = std::min(0.32f, approachSpeed * 0.55f);
+                            MPPushPacket pp = {};
+                            pp.hdr.magic = MP_MAGIC;
+                            pp.hdr.version = MP_PROTO_VER;
+                            pp.hdr.type = MP_PKT_PUSH;
+                            pp.hdr.seq = ++g_txSeq;
+                            pp.hdr.timestampMs = nowPush;
+                            pp.hdr.echoTimestampMs = g_lastEchoPeerTs;
+                            pp.levelHash = g_localLevelHash;
+                            pp.impulse[0] = nx * mag;
+                            pp.impulse[1] = ny * mag;
+                            pp.impulse[2] = (lVel.z > 0.02f) ? std::min(0.10f, lVel.z * 0.4f) : 0.0f;
+                            SendRawPacket(&pp, sizeof(pp), g_peerAddr);
+                        }
+                    }
+                } __except(EXCEPTION_EXECUTE_HANDLER) {
+                }
+            }
         }
         BroadcastLocalDroidIfNeeded(GetTickCount());
         BroadcastObjectivesIfNeeded(localPlayer, GetTickCount());

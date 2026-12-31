@@ -270,7 +270,7 @@ static bool PickRelayServer(const std::string& serversJson, const char* preferre
 }
 
 static bool WsSendBinary(const void* data, DWORD len) {
-    if (!g_hWsSocket || !data || len == 0) return false;
+    if (!g_purrCsInit || !g_hWsSocket || !data || len == 0) return false;
     EnterCriticalSection(&g_purrSendCs);
     DWORD err = ERROR_INVALID_HANDLE;
     if (g_hWsSocket) {
@@ -283,6 +283,7 @@ static bool WsSendBinary(const void* data, DWORD len) {
 }
 
 static void CloseWsHandles() {
+    if (!g_purrCsInit) return;
     EnterCriticalSection(&g_purrSendCs);
     if (g_hWsSocket) {
         WinHttpWebSocketClose(g_hWsSocket, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
@@ -573,6 +574,7 @@ bool PurrNet_StartClient(const char* masterServerUrl, const char* roomName) {
 }
 
 void PurrNet_Stop() {
+    if (!g_purrCsInit) return;
     InterlockedExchange(&g_purrStopReq, 1);
     CloseWsHandles();
     if (g_purrThread) {

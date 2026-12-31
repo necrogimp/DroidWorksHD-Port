@@ -1810,6 +1810,17 @@ void MP_PollNetworkOnly() {
 #ifndef DWHD_MP_HEADLESS_TEST
     if (Steam_IsActive()) {
         Steam_RunCallbacks();
+        uint64_t invitedHost = Steam_ConsumePendingJoinHost();
+        if (invitedHost != 0) {
+            // Auto-switch to Client and connect directly to the Steam friend who invited us!
+            if (g_mode != MPMode::Client) {
+                g_mode = MPMode::Client;
+                g_hudEnabled = true;
+            }
+            SetPeerSteam(invitedHost);
+            SendHelloPacketSteam(MP_PKT_HELLO, invitedHost, GetTickCount());
+            SetToast("Invitation Steam acceptee -> connexion a l'hote...");
+        }
     }
 #endif
     if (g_mode == MPMode::Off) return;
@@ -2010,6 +2021,7 @@ static void StopMultiplayer(bool showToast) {
     CloseSocket();
 #ifndef DWHD_MP_HEADLESS_TEST
     PurrNet_Stop();
+    Steam_SetHostingRichPresence(false);
 #endif
     g_mode = MPMode::Off;
     g_connected = false;
@@ -2043,6 +2055,13 @@ static bool StartHost() {
     }
     g_mode = MPMode::Host;
     g_hudEnabled = true;
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (Steam_IsActive()) {
+        Steam_SetHostingRichPresence(true);
+        SetToast("Hebergement CO-OP actif (Steam + UDP %d) - Invitez vos amis sur Steam!", g_cfg.mpPort);
+        return true;
+    }
+#endif
     SetToast("Hebergement CO-OP actif (UDP %d) - En attente du 2eme joueur...", g_cfg.mpPort);
     return true;
 }

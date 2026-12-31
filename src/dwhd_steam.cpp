@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include "dwhd_steam.h"
 #include "dwhd_common.h"
 #include "dwhd_addrs.h"
@@ -23,12 +24,17 @@ typedef bool        (__cdecl *PFN_SteamAPI_Init)();
 typedef int         (__cdecl *PFN_SteamAPI_InitFlat)(char* errMsg);
 typedef void        (__cdecl *PFN_SteamAPI_Shutdown)();
 typedef void        (__cdecl *PFN_SteamAPI_RunCallbacks)();
+typedef void        (__cdecl *PFN_SteamAPI_RegisterCallback)(void* pCallback, int iCallback);
+typedef void        (__cdecl *PFN_SteamAPI_UnregisterCallback)(void* pCallback);
 typedef void*       (__cdecl *PFN_SteamInterface)();
 
+typedef uint64_t    (__cdecl *PFN_GetSteamID)(void* self);
 typedef const char* (__cdecl *PFN_GetPersonaName)(void* self);
 typedef int         (__cdecl *PFN_GetFriendCount)(void* self, int flags);
 typedef uint64_t    (__cdecl *PFN_GetFriendByIndex)(void* self, int idx, int flags);
 typedef bool        (__cdecl *PFN_GetFriendGamePlayed)(void* self, uint64_t steamId, void* pGameInfo);
+typedef bool        (__cdecl *PFN_SetRichPresence)(void* self, const char* key, const char* val);
+typedef void        (__cdecl *PFN_ClearRichPresence)(void* self);
 
 typedef bool        (__cdecl *PFN_SendP2PPacket)(void* self, uint64_t steamId, const void* pubData, uint32_t cubData, int eP2PSendType, int nChannel);
 typedef bool        (__cdecl *PFN_IsP2PPacketAvailable)(void* self, uint32_t* pcubMsgSize, int nChannel);
@@ -44,21 +50,67 @@ struct SteamFriendGameInfo {
     uint16_t queryPort;
     uint64_t steamIDLobby;
 };
+
+// GameRichPresenceJoinRequested_t (k_iSteamFriendsCallbacks + 37 = 337)
+struct SteamRichPresenceJoinReq {
+    uint64_t steamIDFriend;
+    char     rgchConnect[256];
+};
 #pragma pack(pop)
+
+// Minimal ABI-compatible CCallbackBase for 32-bit MSVC SteamAPI_RegisterCallback
+struct SteamCallbackBase {
+    virtual void Run(void* pvParam) = 0;
+    virtual void Run(void* pvParam, bool bIOFailure, uint64_t hSteamAPICall) = 0;
+    virtual int  GetCallbackSizeBytes() = 0;
+    uint8_t m_nCallbackFlags = 0;
+    int     m_iCallback = 0;
+};
+
+static volatile uint64_t g_pendingJoinHostId = 0;
+
+struct JoinRequestedCallback final : public SteamCallbackBase {
+    void Run(void* pvParam) override {
+        if (!pvParam) return;
+        const auto* ev = (const SteamRichPresenceJoinReq*)pvParam;
+        uint64_t hostId = ev->steamIDFriend;
+        const char* p = strstr(ev->rgchConnect, "+dwhd_join ");
+        if (p) {
+            uint64_t parsed = _strtoui64(p + 11, nullptr, 10);
+            if (parsed != 0) hostId = parsed;
+        }
+        if (hostId != 0) {
+            g_pendingJoinHostId = hostId;
+            DWHD_Log("Steam: Friend Join/Invite received -> host SteamID=%llu", (unsigned long long)hostId);
+        }
+    }
+    void Run(void* pvParam, bool, uint64_t) override { Run(pvParam); }
+    int GetCallbackSizeBytes() override { return (int)sizeof(SteamRichPresenceJoinReq); }
+};
+
+static JoinRequestedCallback g_joinCallback;
+static bool                  g_joinCallbackRegistered = false;
 
 static bool     g_prompted = false;
 static bool     g_steamActive = false;
 static HMODULE  g_hSteamDll = nullptr;
+static void*    g_pUser = nullptr;
 static void*    g_pFriends = nullptr;
 static void*    g_pNetworking = nullptr;
+static uint64_t g_localSteamId = 0;
 static char     g_personaName[32] = "";
 
-static PFN_SteamAPI_Shutdown       fn_Shutdown = nullptr;
-static PFN_SteamAPI_RunCallbacks   fn_RunCallbacks = nullptr;
-static PFN_GetPersonaName          fn_GetPersonaName = nullptr;
-static PFN_GetFriendCount          fn_GetFriendCount = nullptr;
-static PFN_GetFriendByIndex        fn_GetFriendByIndex = nullptr;
-static PFN_GetFriendGamePlayed     fn_GetFriendGamePlayed = nullptr;
+static PFN_SteamAPI_Shutdown           fn_Shutdown = nullptr;
+static PFN_SteamAPI_RunCallbacks       fn_RunCallbacks = nullptr;
+static PFN_SteamAPI_RegisterCallback   fn_RegisterCallback = nullptr;
+static PFN_SteamAPI_UnregisterCallback fn_UnregisterCallback = nullptr;
+static PFN_GetSteamID                  fn_GetSteamID = nullptr;
+static PFN_GetPersonaName              fn_GetPersonaName = nullptr;
+static PFN_GetFriendCount              fn_GetFriendCount = nullptr;
+static PFN_GetFriendByIndex            fn_GetFriendByIndex = nullptr;
+static PFN_GetFriendGamePlayed         fn_GetFriendGamePlayed = nullptr;
+static PFN_SetRichPresence             fn_SetRichPresence = nullptr;
+static PFN_ClearRichPresence           fn_ClearRichPresence = nullptr;
 static PFN_SendP2PPacket           fn_SendP2PPacket = nullptr;
 static PFN_IsP2PPacketAvailable    fn_IsP2PPacketAvailable = nullptr;
 static PFN_ReadP2PPacket           fn_ReadP2PPacket = nullptr;
@@ -135,6 +187,9 @@ static bool InitSteamSpacewar() {
         return false;
     }
 
+    const char* userNames[] = {
+        "SteamAPI_SteamUser_v023", "SteamAPI_SteamUser_v021", "SteamAPI_SteamUser_v020", "SteamUser"
+    };
     const char* friendsNames[] = {
         "SteamAPI_SteamFriends_v017", "SteamAPI_SteamFriends_v015", "SteamFriends"
     };
@@ -142,19 +197,44 @@ static bool InitSteamSpacewar() {
         "SteamAPI_SteamNetworking_v006", "SteamAPI_SteamNetworking_v005", "SteamNetworking"
     };
 
+    g_pUser       = ResolveInterface(g_hSteamDll, userNames, 4);
     g_pFriends    = ResolveInterface(g_hSteamDll, friendsNames, 3);
     g_pNetworking = ResolveInterface(g_hSteamDll, netNames, 3);
 
+    fn_RegisterCallback     = (PFN_SteamAPI_RegisterCallback)GetProcAddress(g_hSteamDll, "SteamAPI_RegisterCallback");
+    fn_UnregisterCallback   = (PFN_SteamAPI_UnregisterCallback)GetProcAddress(g_hSteamDll, "SteamAPI_UnregisterCallback");
+    fn_GetSteamID           = (PFN_GetSteamID)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamUser_GetSteamID");
     fn_GetPersonaName       = (PFN_GetPersonaName)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamFriends_GetPersonaName");
     fn_GetFriendCount       = (PFN_GetFriendCount)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamFriends_GetFriendCount");
     fn_GetFriendByIndex     = (PFN_GetFriendByIndex)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamFriends_GetFriendByIndex");
     fn_GetFriendGamePlayed  = (PFN_GetFriendGamePlayed)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamFriends_GetFriendGamePlayed");
+    fn_SetRichPresence      = (PFN_SetRichPresence)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamFriends_SetRichPresence");
+    fn_ClearRichPresence    = (PFN_ClearRichPresence)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamFriends_ClearRichPresence");
 
     fn_SendP2PPacket        = (PFN_SendP2PPacket)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamNetworking_SendP2PPacket");
     fn_IsP2PPacketAvailable = (PFN_IsP2PPacketAvailable)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamNetworking_IsP2PPacketAvailable");
     fn_ReadP2PPacket        = (PFN_ReadP2PPacket)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamNetworking_ReadP2PPacket");
     fn_AcceptP2PSession     = (PFN_AcceptP2PSession)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamNetworking_AcceptP2PSessionWithUser");
     fn_CloseP2PSession      = (PFN_CloseP2PSession)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamNetworking_CloseP2PSessionWithUser");
+
+    if (g_pUser && fn_GetSteamID) {
+        g_localSteamId = fn_GetSteamID(g_pUser);
+    }
+
+    if (fn_RegisterCallback && !g_joinCallbackRegistered) {
+        fn_RegisterCallback(&g_joinCallback, 337); // GameRichPresenceJoinRequested_t
+        g_joinCallbackRegistered = true;
+    }
+
+    // Check if launched directly with "+dwhd_join <steamId>" from Steam Join/Invite
+    const char* cmdLine = GetCommandLineA();
+    if (cmdLine) {
+        const char* p = strstr(cmdLine, "+dwhd_join ");
+        if (p) {
+            uint64_t parsed = _strtoui64(p + 11, nullptr, 10);
+            if (parsed != 0) g_pendingJoinHostId = parsed;
+        }
+    }
 
     if (g_pFriends && fn_GetPersonaName) {
         const char* name = fn_GetPersonaName(g_pFriends);
@@ -232,6 +312,11 @@ bool Steam_IsActive() {
 
 void Steam_Shutdown() {
     if (g_steamActive) {
+        Steam_SetHostingRichPresence(false);
+        if (g_joinCallbackRegistered && fn_UnregisterCallback) {
+            fn_UnregisterCallback(&g_joinCallback);
+            g_joinCallbackRegistered = false;
+        }
         if (fn_Shutdown) fn_Shutdown();
         g_steamActive = false;
     }
@@ -239,6 +324,7 @@ void Steam_Shutdown() {
         FreeLibrary(g_hSteamDll);
         g_hSteamDll = nullptr;
     }
+    g_pUser = nullptr;
     g_pFriends = nullptr;
     g_pNetworking = nullptr;
 }
@@ -305,6 +391,26 @@ int Steam_SendToSpacewarFriends(const void* data, int len) {
 
 const char* Steam_GetPersonaName() {
     return (g_steamActive && g_personaName[0]) ? g_personaName : nullptr;
+}
+
+void Steam_SetHostingRichPresence(bool hosting) {
+    if (!g_steamActive || !g_pFriends) return;
+    if (hosting && g_localSteamId != 0 && fn_SetRichPresence) {
+        char connectStr[64];
+        _snprintf_s(connectStr, sizeof(connectStr), _TRUNCATE,
+                    "+dwhd_join %llu", (unsigned long long)g_localSteamId);
+        fn_SetRichPresence(g_pFriends, "status", "DroidWorks HD Co-op");
+        fn_SetRichPresence(g_pFriends, "connect", connectStr);
+        DWHD_Log("Steam: Rich Presence enabled ('%s') -> Invite/Join active in Friends list!", connectStr);
+    } else if (fn_ClearRichPresence) {
+        fn_ClearRichPresence(g_pFriends);
+    }
+}
+
+uint64_t Steam_ConsumePendingJoinHost() {
+    uint64_t id = g_pendingJoinHostId;
+    if (id != 0) g_pendingJoinHostId = 0;
+    return id;
 }
 
 } // namespace DWHD

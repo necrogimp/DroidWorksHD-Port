@@ -22,4 +22,12 @@ int  Steam_SendToSpacewarFriends(const void* data, int len);
 // Returns local Steam persona name (or nullptr if inactive)
 const char* Steam_GetPersonaName();
 
+// Publishes/clears Steam Rich Presence "connect" key so "Invite to Game" / "Join Game"
+// buttons appear in the Steam Friends list when hosting!
+void Steam_SetHostingRichPresence(bool hosting);
+
+// Returns a host SteamID64 if the user clicked "Join Game" or accepted a Steam Friend invite
+// (consumes the pending join request so it fires once).
+uint64_t Steam_ConsumePendingJoinHost();
+
 } // namespace DWHD

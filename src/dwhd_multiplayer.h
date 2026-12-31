@@ -188,6 +188,7 @@ void MP_ToggleHost();      // F5
 void MP_ToggleJoin();      // F6
 void MP_TeleportToPeer();  // F8
 void MP_ToggleHud();       // F9
+void MP_ShowToast(const char* msg);
 
 // Status snapshot for D3D11 HUD renderer
 void MP_GetHudSnapshot(MPHudSnapshot& out);

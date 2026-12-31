@@ -402,6 +402,13 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     Watchdog_Beat("WndProc");
     switch (msg) {
         case WM_MOUSEMOVE:
+            if (Controls_IsMouseLookActive()) {
+                Controls_OnMouseMove(hwnd);
+                return 0;
+            }
+            lParam = RemapMouseLParam(hwnd, lParam);
+            break;
+
         case WM_LBUTTONDOWN:
         case WM_LBUTTONUP:
         case WM_LBUTTONDBLCLK:
@@ -414,7 +421,21 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             lParam = RemapMouseLParam(hwnd, lParam);
             break;
 
-        case WM_KEYDOWN:
+        case WM_KILLFOCUS:
+            Controls_DisableMouseLook();
+            break;
+
+        case WM_KEYDOWN: {
+            UINT scanCode = (UINT)((lParam >> 16) & 0xFF);
+            bool isRepeat = (lParam & 0x40000000) != 0;
+            if (scanCode == 0x29 && !isRepeat) { // '²' on AZERTY, '`' on QWERTY
+                Controls_ToggleMouseLook(hwnd);
+                MarkPrimaryDirty();
+                return 0;
+            }
+            if (wParam == VK_ESCAPE && Controls_IsMouseLookActive()) {
+                Controls_DisableMouseLook();
+            }
             if (wParam == VK_F12) {
                 RequestScreenshot(nullptr);
             } else if (wParam == VK_F11) {
@@ -439,6 +460,7 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 return 0;
             }
             break;
+        }
 
         case WM_SETCURSOR:
             if (LOWORD(lParam) == HTCLIENT) {

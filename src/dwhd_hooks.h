@@ -108,4 +108,10 @@ namespace DWHD {
     float CallOrig_CogSendMessageEx(void* cog, int msgId, int senderType, int senderIdx,
                                     int sourceType, int sourceIdx, int linkId,
                                     float p0, float p1, float p2, float p3);
+
+    // Keyboard + Mouse FPS camera look mode (toggled with '²' / scan code 0x29)
+    void Controls_ToggleMouseLook(HWND hwnd);
+    void Controls_DisableMouseLook();
+    bool Controls_IsMouseLookActive();
+    void Controls_OnMouseMove(HWND hwnd);
 }

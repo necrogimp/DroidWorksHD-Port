@@ -2284,6 +2284,10 @@ void MP_ToggleHud() {
     SetToast(g_hudEnabled ? "HUD Multijoueur affiche (F9)." : "HUD Multijoueur masque (F9).");
 }
 
+void MP_ShowToast(const char* msg) {
+    if (msg && msg[0]) SetToast("%s", msg);
+}
+
 void MP_GetHudSnapshot(MPHudSnapshot& out) {
     memset(&out, 0, sizeof(out));
     DWORD now = GetTickCount();

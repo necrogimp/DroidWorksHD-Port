@@ -7,6 +7,7 @@
 #include "dwhd_watchdog.h"
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 
 namespace DWHD {
 
@@ -259,6 +260,140 @@ static void __cdecl Hook_sithTime_Tick() {
     }
 }
 
+// =========================================================================
+// Keyboard + Mouse Camera Look Mode (toggled via '²' / scan code 0x29)
+// Horizontal mouse -> droid/camera yaw (lookOrientation +0x88)
+// Vertical mouse   -> camera pitch (actorParams.headPYR.x +0x15C)
+// =========================================================================
+static volatile LONG g_mouseLookActive = 0;
+static volatile LONG g_mouseDeltaX = 0;
+static volatile LONG g_mouseDeltaY = 0;
+static HWND          g_mouseLookHwnd = nullptr;
+
+static bool GetWindowScreenCenter(HWND hwnd, POINT& outCenter, RECT& outScreenRect) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    RECT cr = {};
+    if (!GetClientRect(hwnd, &cr)) return false;
+    POINT tl = { cr.left, cr.top };
+    POINT br = { cr.right, cr.bottom };
+    ClientToScreen(hwnd, &tl);
+    ClientToScreen(hwnd, &br);
+    outScreenRect.left = tl.x;
+    outScreenRect.top = tl.y;
+    outScreenRect.right = br.x;
+    outScreenRect.bottom = br.y;
+    outCenter.x = (tl.x + br.x) / 2;
+    outCenter.y = (tl.y + br.y) / 2;
+    return (br.x > tl.x && br.y > tl.y);
+}
+
+void Controls_DisableMouseLook() {
+    if (InterlockedExchange(&g_mouseLookActive, 0) != 0) {
+        ClipCursor(nullptr);
+        InterlockedExchange(&g_mouseDeltaX, 0);
+        InterlockedExchange(&g_mouseDeltaY, 0);
+        g_mouseLookHwnd = nullptr;
+        MP_ShowToast("Mode Souris + Clavier DESACTIVE");
+    }
+}
+
+void Controls_ToggleMouseLook(HWND hwnd) {
+    if (g_mouseLookActive) {
+        Controls_DisableMouseLook();
+        return;
+    }
+    // Only engage mouse look while inside a 3D mission (not in 2D Workshop/menus)
+    uint8_t* world = *(uint8_t**)g_addr.sithWorld_pCurWorld;
+    uint8_t* localPlayer = *(uint8_t**)g_addr.sithPlayer_pLocal;
+    if (!world || !localPlayer) {
+        MP_ShowToast("Mode Souris + Clavier disponible en mission 3D uniquement.");
+        return;
+    }
+    POINT center = {};
+    RECT scrRc = {};
+    if (GetWindowScreenCenter(hwnd, center, scrRc)) {
+        g_mouseLookHwnd = hwnd;
+        InterlockedExchange(&g_mouseDeltaX, 0);
+        InterlockedExchange(&g_mouseDeltaY, 0);
+        InterlockedExchange(&g_mouseLookActive, 1);
+        ClipCursor(&scrRc);
+        SetCursorPos(center.x, center.y);
+        MP_ShowToast("Mode Souris + Clavier ACTIVE (touche 2/² pour quitter)");
+    }
+}
+
+bool Controls_IsMouseLookActive() {
+    return g_mouseLookActive != 0;
+}
+
+void Controls_OnMouseMove(HWND hwnd) {
+    if (!g_mouseLookActive) return;
+    POINT center = {};
+    RECT scrRc = {};
+    if (!GetWindowScreenCenter(hwnd, center, scrRc)) return;
+    POINT cur = {};
+    if (!GetCursorPos(&cur)) return;
+    LONG dx = cur.x - center.x;
+    LONG dy = cur.y - center.y;
+    if (dx != 0 || dy != 0) {
+        InterlockedExchangeAdd(&g_mouseDeltaX, dx);
+        InterlockedExchangeAdd(&g_mouseDeltaY, dy);
+        SetCursorPos(center.x, center.y);
+    }
+}
+
+static void Controls_OnGameTick() {
+    if (!g_mouseLookActive) return;
+    uint8_t* world = *(uint8_t**)g_addr.sithWorld_pCurWorld;
+    uint8_t* localPlayer = *(uint8_t**)g_addr.sithPlayer_pLocal;
+    if (!world || !localPlayer) {
+        Controls_DisableMouseLook();
+        return;
+    }
+
+    LONG dx = InterlockedExchange(&g_mouseDeltaX, 0);
+    LONG dy = InterlockedExchange(&g_mouseDeltaY, 0);
+    if (dx == 0 && dy == 0) return;
+
+    const float sensDeg = 0.22f; // degrees per pixel (smooth FPS feel)
+    __try {
+        // Horizontal mouse -> rotate droid/camera yaw (lookOrientation at +0x88: rvec, lvec, uvec)
+        if (dx != 0) {
+            float rad = (float)dx * sensDeg * (3.14159265f / 180.0f);
+            float c = cosf(rad);
+            float s = sinf(rad);
+            float* m = (float*)(localPlayer + 0x88); // m[0..2]=rvec, m[3..5]=lvec, m[6..8]=uvec
+            float rx = m[0], ry = m[1], rz = m[2];
+            float lx = m[3], ly = m[4], lz = m[5];
+            m[0] =  c * rx - s * lx;
+            m[1] =  c * ry - s * ly;
+            m[2] =  c * rz - s * lz;
+            m[3] =  s * rx + c * lx;
+            m[4] =  s * ry + c * ly;
+            m[5] =  s * rz + c * lz;
+            // Re-normalize rvec & lvec to prevent floating-point drift
+            float rLen = sqrtf(m[0]*m[0] + m[1]*m[1] + m[2]*m[2]);
+            if (rLen > 1e-5f) { m[0] /= rLen; m[1] /= rLen; m[2] /= rLen; }
+            float lLen = sqrtf(m[3]*m[3] + m[4]*m[4] + m[5]*m[5]);
+            if (lLen > 1e-5f) { m[3] /= lLen; m[4] /= lLen; m[5] /= lLen; }
+        }
+
+        // Vertical mouse -> adjust camera/head pitch (actorParams.headPYR.x at +0x15C)
+        if (dy != 0) {
+            float& pitch = *(float*)(localPlayer + 0x15C);
+            float minP = *(float*)(localPlayer + 0x174);
+            float maxP = *(float*)(localPlayer + 0x178);
+            if (!isfinite(minP) || minP >= -1.0f || minP < -89.0f) minP = -65.0f;
+            if (!isfinite(maxP) || maxP <=  1.0f || maxP >  89.0f) maxP =  65.0f;
+            if (!isfinite(pitch)) pitch = 0.0f;
+            pitch -= (float)dy * sensDeg; // mouse UP (dy < 0) looks UP (+pitch)
+            if (pitch < minP) pitch = minP;
+            if (pitch > maxP) pitch = maxP;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
 static int __cdecl Hook_sithMain_Tick() {
     Watchdog_Beat("sithMain_Tick");
     Watchdog_CountTick();
@@ -267,6 +402,7 @@ static int __cdecl Hook_sithMain_Tick() {
     if (g_trampolineMainTick) {
         res = ((int(__cdecl*)())g_trampolineMainTick)();
     }
+    Controls_OnGameTick();
     MP_OnGameTick();
     return res;
 }
@@ -274,6 +410,7 @@ static int __cdecl Hook_sithMain_Tick() {
 static void __cdecl Hook_sithPlayer_Close() {
     DWHD_Log("sithPlayer_Close called (unloading mission)");
     Watchdog_Beat("sithPlayer_Close");
+    Controls_DisableMouseLook();
     Notify3DGameplayUnload();
     MP_OnLevelUnload();
     if (g_trampolinePlayerClose) {

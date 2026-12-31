@@ -62,6 +62,9 @@ static inline int32_t&  ThingIdx(uint8_t* t)        { return *(int32_t*)(t + 0x0
 static inline int32_t&  ThingType(uint8_t* t)       { return *(int32_t*)(t + 0x0C); }
 static inline int32_t&  ThingMoveType(uint8_t* t)   { return *(int32_t*)(t + 0x10); }
 static inline int32_t&  ThingControlType(uint8_t* t){ return *(int32_t*)(t + 0x14); }
+static inline uint32_t& ThingCollide(uint8_t* t)    { return *(uint32_t*)(t + 0x28); }
+static inline float&    ThingMoveSize(uint8_t* t)   { return *(float*)(t + 0x2C); }
+static inline float&    ThingCollideSize(uint8_t* t){ return *(float*)(t + 0x30); }
 static inline uint32_t& ThingAttachFlags(uint8_t* t){ return *(uint32_t*)(t + 0x34); }
 static inline uint8_t*& ThingSector(uint8_t* t)     { return *(uint8_t**)(t + 0x5C); }
 static inline void*&    ThingCreateThing(uint8_t* t){ return *(void**)(t + 0x7C); }
@@ -649,6 +652,14 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         ((void(__cdecl*)(void*, void*))g_addr.fnRdThingSetModel3)(g_remoteThing + 0xC4, pModel);
         ThingAnimClass(g_remoteThing) = g_remoteStatsBuf + 0x104;
 
+        // Match the remote droid's REAL hitbox (moveSize +0x2C / collideSize +0x30) to its own
+        // custom .drd blueprint dimensions instead of inheriting localPlayer's (e.g. tall legged vs small wheeled)!
+        float horizR = 0.45f * std::max(fabsf(sx), fabsf(sy));
+        if (!isfinite(horizR) || horizR < 0.04f) horizR = 0.08f;
+        if (horizR > 0.30f) horizR = 0.30f;
+        ThingMoveSize(g_remoteThing)    = horizR;
+        ThingCollideSize(g_remoteThing) = horizR;
+
         if (!ThingSithPuppet(g_remoteThing)) {
             void* pPuppet = GameHeapAlloc(0x24);
             if (pPuppet) {
@@ -865,6 +876,8 @@ static bool SpawnRemoteDroidSafe(uint8_t* world, uint8_t* localPlayer) {
         ThingType(spawned)        = 2; // SITH_THING_ACTOR (renders 3D droid model, never interferes with local player)
         ThingMoveType(spawned)    = 0; // SITH_MT_NONE (driven smoothly by 60 FPS network interpolation)
         ThingControlType(spawned) = 0; // No local AI or input
+        ThingMoveSize(spawned)    = 0.10f; // Compact fallback until remote .drd blueprint sets exact hitbox
+        ThingCollideSize(spawned) = 0.10f;
         ThingAttachFlags(spawned) = 0;
         ThingPhysFlags(spawned)   = 0;
         ThingClassCog(spawned)    = nullptr;

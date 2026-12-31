@@ -21,6 +21,7 @@ enum MPPacketType : uint8_t {
     MP_PKT_COG_EVENT    = 0x24, // Interactive COG trigger sync (sithCog_SendMessageEx: switches/puzzles)
     MP_PKT_DROID_DATA   = 0x26, // Chunked .drd blueprint sync (real custom 3D droid appearance!)
     MP_PKT_OBJ_GOALS    = 0x28, // Shared Co-op mission objectives (bins 1..9) & key collectibles (bins 32..36)
+    MP_PKT_PUPPET_ANIM  = 0x2A, // Instant one-shot puppet actions (tool arm reach S = subMode 9/10, etc.)
     MP_PKT_BYE          = 0xFF  // Graceful disconnect
 };
 
@@ -98,6 +99,14 @@ struct MPObjectiveSyncPacket {
     MPPacketHeader hdr;
     uint32_t       levelHash;
     float          values[MP_SHARED_GOAL_BINS]; // bins 1..9 (objectives/advisory) + 32..36 (nugget/data/crystals)
+};
+
+struct MPPuppetAnimPacket {
+    MPPacketHeader hdr;
+    uint32_t       levelHash;
+    uint8_t        majorMode;
+    uint8_t        subMode;
+    uint16_t       animSeq;
 };
 
 struct MPSyncObjEntry {

@@ -170,6 +170,7 @@ static bool         g_remoteStatsValid = false;
 static uint8_t      g_localAnimMajor = 0;
 static uint8_t      g_localAnimSub = 0;
 static uint16_t     g_localAnimSeq = 0;
+static DWORD        g_localActionHoldUntilMs = 0; // prevents stand/walk from overwriting arm action (S) before sync
 static uint8_t      g_remoteAnimMajor = 0;
 static uint8_t      g_remoteAnimSub = 0;
 static uint16_t     g_remoteAnimSeq = 0;
@@ -1336,6 +1337,39 @@ void MP_OnLocalPuppetPlayMode(void* thing, int subMode) {
             int32_t m = *(int32_t*)(ThingSithPuppet(t) + 0x08);
             if (m >= 0 && m < 16) major = (uint8_t)m;
         }
+
+        DWORD now = GetTickCount();
+        // Tool arm reach (S key: subModes 9 & 10) and other one-shot actions (>= 7)
+        // must ALWAYS fire (even when repeated) and be transmitted immediately!
+        bool isAction = (subMode >= 7);
+        if (isAction) {
+            g_localAnimMajor = major;
+            g_localAnimSub = (uint8_t)subMode;
+            g_localAnimSeq++;
+            g_localActionHoldUntilMs = now + 180;
+
+            if (g_connected && g_hasPeerAddr) {
+                MPPuppetAnimPacket pkt = {};
+                pkt.hdr.magic = MP_MAGIC;
+                pkt.hdr.version = MP_PROTO_VER;
+                pkt.hdr.type = MP_PKT_PUPPET_ANIM;
+                pkt.hdr.seq = ++g_txSeq;
+                pkt.hdr.timestampMs = now;
+                pkt.hdr.echoTimestampMs = g_lastEchoPeerTs;
+                pkt.levelHash = g_localLevelHash;
+                pkt.majorMode = major;
+                pkt.subMode = (uint8_t)subMode;
+                pkt.animSeq = g_localAnimSeq;
+                SendRawPacket(&pkt, sizeof(pkt), g_peerAddr);
+            }
+            return;
+        }
+
+        // Don't let locomotion (stand/walk) immediately overwrite a fresh arm action in PLAYER_STATE
+        if (g_localActionHoldUntilMs && (int32_t)(g_localActionHoldUntilMs - now) > 0) {
+            return;
+        }
+
         if (major != g_localAnimMajor || (uint8_t)subMode != g_localAnimSub) {
             g_localAnimMajor = major;
             g_localAnimSub = (uint8_t)subMode;
@@ -1698,6 +1732,30 @@ static void HandleIncomingPacket(const uint8_t* buf, int n, int transportKind, u
                 const MPObjectiveSyncPacket* gs = (const MPObjectiveSyncPacket*)buf;
                 g_lastRxMs = now;
                 ApplyRemoteObjectiveSync(*gs);
+            }
+            break;
+        }
+        case MP_PKT_PUPPET_ANIM: {
+            if (n >= (int)sizeof(MPPuppetAnimPacket)) {
+                const MPPuppetAnimPacket* pa = (const MPPuppetAnimPacket*)buf;
+                g_lastRxMs = now;
+                if (pa->levelHash == g_localLevelHash && pa->subMode < 24) {
+                    g_remoteAnimMajor = pa->majorMode;
+                    g_remoteAnimSub = pa->subMode;
+                    g_remoteAnimSeq = pa->animSeq;
+#ifndef DWHD_MP_HEADLESS_TEST
+                    if (g_remoteThing && g_remoteAnimSeq != g_remoteAppliedAnimSeq) {
+                        g_remoteAppliedAnimSeq = g_remoteAnimSeq;
+                        __try {
+                            if (ThingAnimClass(g_remoteThing) && ThingRdPuppet(g_remoteThing) && ThingSithPuppet(g_remoteThing)) {
+                                *(int32_t*)(ThingSithPuppet(g_remoteThing) + 0x08) = (int32_t)g_remoteAnimMajor;
+                                CallOrig_PuppetPlayMode(g_remoteThing, (int)g_remoteAnimSub, 0);
+                            }
+                        } __except(EXCEPTION_EXECUTE_HANDLER) {
+                        }
+                    }
+#endif
+                }
             }
             break;
         }

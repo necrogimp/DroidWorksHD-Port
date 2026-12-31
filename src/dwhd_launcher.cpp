@@ -217,62 +217,65 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             }
             mkLabel(editionLine, 20, 44, 440, 20, g_fontSmall, SS_CENTER);
 
-            // Single Play Button (no language choice)
-            HWND btnPlay = CreateWindowA("BUTTON",
-                                         g_isFrench ? "JOUER" : "PLAY",
-                                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_DEFPUSHBUTTON,
-                                         90, 76, 300, 46, hwnd, (HMENU)ID_BTN_PLAY, nullptr, nullptr);
-            SendMessageA(btnPlay, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+            // Update status bar + Update button at top (right under version)
+            g_hStatusUpdate = mkLabel(
+                g_isFrench ? "Verification des mises a jour GitHub..." : "Checking GitHub for updates...",
+                28, 76, 300, 22, g_fontSmall, SS_LEFT);
+            g_hBtnUpdate = CreateWindowA("BUTTON",
+                                         g_isFrench ? "Mettre a jour" : "Update now",
+                                         WS_CHILD | BS_PUSHBUTTON,
+                                         334, 72, 118, 26, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
+            SendMessageA(g_hBtnUpdate, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
             // Multiplayer Mode
-            mkLabel(g_isFrench ? "Mode de jeu :" : "Game mode:", 28, 138, 120, 20, g_fontBold);
+            mkLabel(g_isFrench ? "Mode de jeu :" : "Game mode:", 28, 112, 120, 20, g_fontBold);
             g_hRadioSolo = CreateWindowA("BUTTON", "Solo", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP,
-                                         28, 162, 75, 22, hwnd, (HMENU)ID_RADIO_SOLO, nullptr, nullptr);
+                                         28, 136, 75, 22, hwnd, (HMENU)ID_RADIO_SOLO, nullptr, nullptr);
             g_hRadioHost = CreateWindowA("BUTTON",
                                          g_isFrench ? "Co-op : Heberger (F5)" : "Co-op: Host (F5)",
                                          WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-                                         108, 162, 170, 22, hwnd, (HMENU)ID_RADIO_HOST, nullptr, nullptr);
+                                         108, 136, 170, 22, hwnd, (HMENU)ID_RADIO_HOST, nullptr, nullptr);
             g_hRadioJoin = CreateWindowA("BUTTON",
                                          g_isFrench ? "Co-op : Rejoindre (F6)" : "Co-op: Join (F6)",
                                          WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-                                         284, 162, 172, 22, hwnd, (HMENU)ID_RADIO_JOIN, nullptr, nullptr);
+                                         284, 136, 172, 22, hwnd, (HMENU)ID_RADIO_JOIN, nullptr, nullptr);
             SendMessageA(g_hRadioSolo, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             SendMessageA(g_hRadioHost, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             SendMessageA(g_hRadioJoin, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
             // Name & IP inputs
-            mkLabel(g_isFrench ? "Pseudo :" : "Name:", 28, 198, 65, 22, g_fontNormal);
+            mkLabel(g_isFrench ? "Pseudo :" : "Name:", 28, 172, 65, 22, g_fontNormal);
             g_hEditName = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
                                           g_isFrench ? "Joueur1" : "Player1",
                                           WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                          95, 195, 125, 24, hwnd, (HMENU)ID_EDIT_NAME, nullptr, nullptr);
+                                          95, 169, 125, 24, hwnd, (HMENU)ID_EDIT_NAME, nullptr, nullptr);
             SendMessageA(g_hEditName, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
-            mkLabel(g_isFrench ? "IP Hote :" : "Host IP:", 235, 198, 62, 22, g_fontNormal);
+            mkLabel(g_isFrench ? "IP Hote :" : "Host IP:", 235, 172, 62, 22, g_fontNormal);
             g_hEditIP = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "auto",
                                         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                        300, 195, 152, 24, hwnd, (HMENU)ID_EDIT_IP, nullptr, nullptr);
+                                        300, 169, 152, 24, hwnd, (HMENU)ID_EDIT_IP, nullptr, nullptr);
             SendMessageA(g_hEditIP, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
             // Transport selection (UDP LAN/IP vs PurrNet Relay vs Steam Spacewar)
-            mkLabel(g_isFrench ? "Reseau Co-op :" : "Co-op network:", 28, 226, 120, 20, g_fontBold);
+            mkLabel(g_isFrench ? "Reseau Co-op :" : "Co-op network:", 28, 202, 120, 20, g_fontBold);
             g_hRadioTrUdp = CreateWindowA("BUTTON", "UDP (LAN/IP)",
                                           WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP,
-                                          28, 248, 118, 22, hwnd, (HMENU)ID_RADIO_TR_UDP, nullptr, nullptr);
+                                          28, 224, 118, 22, hwnd, (HMENU)ID_RADIO_TR_UDP, nullptr, nullptr);
             g_hRadioTrPurr = CreateWindowA("BUTTON", "PurrNet (purrnet.dev)",
                                            WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-                                           150, 248, 166, 22, hwnd, (HMENU)ID_RADIO_TR_PUR, nullptr, nullptr);
+                                           150, 224, 166, 22, hwnd, (HMENU)ID_RADIO_TR_PUR, nullptr, nullptr);
             g_hRadioTrSteam = CreateWindowA("BUTTON", "Steam (Spacewar)",
                                             WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
-                                            320, 248, 140, 22, hwnd, (HMENU)ID_RADIO_TR_STM, nullptr, nullptr);
+                                            320, 224, 140, 22, hwnd, (HMENU)ID_RADIO_TR_STM, nullptr, nullptr);
             SendMessageA(g_hRadioTrUdp, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
             SendMessageA(g_hRadioTrPurr, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
             SendMessageA(g_hRadioTrSteam, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
-            mkLabel(g_isFrench ? "Salon PurrNet :" : "PurrNet Room:", 28, 278, 102, 22, g_fontNormal);
+            mkLabel(g_isFrench ? "Salon PurrNet :" : "PurrNet Room:", 28, 254, 102, 22, g_fontNormal);
             g_hEditRoom = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "DroidWorks-Coop",
                                           WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                          134, 275, 318, 24, hwnd, (HMENU)ID_EDIT_ROOM, nullptr, nullptr);
+                                          134, 251, 318, 24, hwnd, (HMENU)ID_EDIT_ROOM, nullptr, nullptr);
             SendMessageA(g_hEditRoom, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
             g_hChkWin = CreateWindowA("BUTTON",
@@ -280,23 +283,20 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                                           ? "Mode fenetre (sinon plein ecran 1080p sans bordure)"
                                           : "Windowed mode (otherwise borderless 1080p fullscreen)",
                                       WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                      28, 308, 420, 22, hwnd, (HMENU)ID_CHK_WINDOWED, nullptr, nullptr);
+                                      28, 284, 420, 22, hwnd, (HMENU)ID_CHK_WINDOWED, nullptr, nullptr);
             SendMessageA(g_hChkWin, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
             mkLabel(g_isFrench
                         ? "En jeu : F5 Heberger | F6 Rejoindre | F8 TP 2eme joueur | F9 HUD | F12 Capture"
                         : "In-game: F5 Host | F6 Join | F8 TP Player 2 | F9 HUD | F12 Screenshot",
-                    16, 336, 448, 20, g_fontSmall, SS_CENTER);
+                    16, 312, 448, 20, g_fontSmall, SS_CENTER);
 
-            // Update status bar
-            g_hStatusUpdate = mkLabel(
-                g_isFrench ? "Verification des mises a jour GitHub..." : "Checking GitHub for updates...",
-                28, 362, 300, 22, g_fontSmall, SS_LEFT);
-            g_hBtnUpdate = CreateWindowA("BUTTON",
-                                         g_isFrench ? "Telecharger" : "Download",
-                                         WS_CHILD | BS_PUSHBUTTON,
-                                         334, 358, 118, 26, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
-            SendMessageA(g_hBtnUpdate, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
+            // Play button at bottom (natural flow after choosing settings)
+            HWND btnPlay = CreateWindowA("BUTTON",
+                                         g_isFrench ? "JOUER" : "PLAY",
+                                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_DEFPUSHBUTTON,
+                                         90, 338, 300, 44, hwnd, (HMENU)ID_BTN_PLAY, nullptr, nullptr);
+            SendMessageA(btnPlay, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
             // Load current settings from DroidWorksHD.ini
             char mpMode[16] = "off";

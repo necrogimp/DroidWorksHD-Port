@@ -114,4 +114,6 @@ namespace DWHD {
     void Controls_DisableMouseLook();
     bool Controls_IsMouseLookActive();
     void Controls_OnMouseMove(HWND hwnd);
+    void Controls_OnRawInput(LPARAM lParam);
+    void Controls_SetMouseLeftButton(bool down);
 }

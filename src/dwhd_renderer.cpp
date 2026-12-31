@@ -401,6 +401,13 @@ static LPARAM RemapMouseLParam(HWND hwnd, LPARAM lParam) {
 static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     Watchdog_Beat("WndProc");
     switch (msg) {
+        case WM_INPUT:
+            if (Controls_IsMouseLookActive()) {
+                Controls_OnRawInput(lParam);
+                return 0;
+            }
+            break;
+
         case WM_MOUSEMOVE:
             if (Controls_IsMouseLookActive()) {
                 Controls_OnMouseMove(hwnd);
@@ -410,7 +417,21 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             break;
 
         case WM_LBUTTONDOWN:
+            if (Controls_IsMouseLookActive()) {
+                Controls_SetMouseLeftButton(true);
+                return 0;
+            }
+            lParam = RemapMouseLParam(hwnd, lParam);
+            break;
+
         case WM_LBUTTONUP:
+            if (Controls_IsMouseLookActive()) {
+                Controls_SetMouseLeftButton(false);
+                return 0;
+            }
+            lParam = RemapMouseLParam(hwnd, lParam);
+            break;
+
         case WM_LBUTTONDBLCLK:
         case WM_RBUTTONDOWN:
         case WM_RBUTTONUP:

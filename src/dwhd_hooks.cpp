@@ -262,12 +262,16 @@ static void __cdecl Hook_sithTime_Tick() {
 
 // =========================================================================
 // Keyboard + Mouse Camera Look Mode (toggled via '²' / scan code 0x29)
+// Uses Raw Input (WM_INPUT) -> ZERO Windows mouse acceleration!
 // Horizontal mouse -> droid/camera yaw (lookOrientation +0x88)
 // Vertical mouse   -> camera pitch (actorParams.headPYR.x +0x15C)
+// While active: Left Click -> S (arm), Z/W -> Forward (UP), S -> Backward (DOWN)
 // =========================================================================
 static volatile LONG g_mouseLookActive = 0;
 static volatile LONG g_mouseDeltaX = 0;
 static volatile LONG g_mouseDeltaY = 0;
+static volatile LONG g_mouseLmbDown = 0;
+static bool          g_rawInputRegistered = false;
 static HWND          g_mouseLookHwnd = nullptr;
 
 static bool GetWindowScreenCenter(HWND hwnd, POINT& outCenter, RECT& outScreenRect) {
@@ -292,6 +296,7 @@ void Controls_DisableMouseLook() {
         ClipCursor(nullptr);
         InterlockedExchange(&g_mouseDeltaX, 0);
         InterlockedExchange(&g_mouseDeltaY, 0);
+        InterlockedExchange(&g_mouseLmbDown, 0);
         g_mouseLookHwnd = nullptr;
         MP_ShowToast("Mode Souris + Clavier DESACTIVE");
     }
@@ -309,16 +314,27 @@ void Controls_ToggleMouseLook(HWND hwnd) {
         MP_ShowToast("Mode Souris + Clavier disponible en mission 3D uniquement.");
         return;
     }
+    if (!g_rawInputRegistered && hwnd) {
+        RAWINPUTDEVICE rid = {};
+        rid.usUsagePage = 0x01; // HID_USAGE_PAGE_GENERIC
+        rid.usUsage     = 0x02; // HID_USAGE_GENERIC_MOUSE
+        rid.dwFlags     = 0;
+        rid.hwndTarget  = hwnd;
+        if (RegisterRawInputDevices(&rid, 1, sizeof(rid))) {
+            g_rawInputRegistered = true;
+        }
+    }
     POINT center = {};
     RECT scrRc = {};
     if (GetWindowScreenCenter(hwnd, center, scrRc)) {
         g_mouseLookHwnd = hwnd;
         InterlockedExchange(&g_mouseDeltaX, 0);
         InterlockedExchange(&g_mouseDeltaY, 0);
+        InterlockedExchange(&g_mouseLmbDown, 0);
         InterlockedExchange(&g_mouseLookActive, 1);
         ClipCursor(&scrRc);
         SetCursorPos(center.x, center.y);
-        MP_ShowToast("Mode Souris + Clavier ACTIVE (touche 2/² pour quitter)");
+        MP_ShowToast("Mode Souris + Clavier ACTIVE (Z/S bouger, Clic=Bras, ² quitter)");
     }
 }
 
@@ -326,20 +342,44 @@ bool Controls_IsMouseLookActive() {
     return g_mouseLookActive != 0;
 }
 
+void Controls_SetMouseLeftButton(bool down) {
+    InterlockedExchange(&g_mouseLmbDown, down ? 1 : 0);
+}
+
+void Controls_OnRawInput(LPARAM lParam) {
+    if (!g_mouseLookActive) return;
+    UINT sz = 0;
+    if (GetRawInputData((HRAWINPUT)lParam, RID_INPUT, nullptr, &sz, sizeof(RAWINPUTHEADER)) != 0 || sz == 0 || sz > 256) {
+        return;
+    }
+    BYTE buf[256];
+    if (GetRawInputData((HRAWINPUT)lParam, RID_INPUT, buf, &sz, sizeof(RAWINPUTHEADER)) == sz) {
+        const RAWINPUT* ri = (const RAWINPUT*)buf;
+        if (ri->header.dwType == RIM_TYPEMOUSE && !(ri->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+            LONG dx = ri->data.mouse.lLastX;
+            LONG dy = ri->data.mouse.lLastY;
+            if (dx != 0) InterlockedExchangeAdd(&g_mouseDeltaX, dx);
+            if (dy != 0) InterlockedExchangeAdd(&g_mouseDeltaY, dy);
+        }
+    }
+}
+
 void Controls_OnMouseMove(HWND hwnd) {
     if (!g_mouseLookActive) return;
     POINT center = {};
     RECT scrRc = {};
     if (!GetWindowScreenCenter(hwnd, center, scrRc)) return;
-    POINT cur = {};
-    if (!GetCursorPos(&cur)) return;
-    LONG dx = cur.x - center.x;
-    LONG dy = cur.y - center.y;
-    if (dx != 0 || dy != 0) {
-        InterlockedExchangeAdd(&g_mouseDeltaX, dx);
-        InterlockedExchangeAdd(&g_mouseDeltaY, dy);
-        SetCursorPos(center.x, center.y);
+    // Keep cursor pinned at center so it never hits screen edges; if Raw Input failed, fall back to delta
+    if (!g_rawInputRegistered) {
+        POINT cur = {};
+        if (GetCursorPos(&cur)) {
+            LONG dx = cur.x - center.x;
+            LONG dy = cur.y - center.y;
+            if (dx != 0) InterlockedExchangeAdd(&g_mouseDeltaX, dx);
+            if (dy != 0) InterlockedExchangeAdd(&g_mouseDeltaY, dy);
+        }
     }
+    SetCursorPos(center.x, center.y);
 }
 
 static void Controls_OnGameTick() {
@@ -355,11 +395,13 @@ static void Controls_OnGameTick() {
     LONG dy = InterlockedExchange(&g_mouseDeltaY, 0);
     if (dx == 0 && dy == 0) return;
 
-    const float sensDeg = 0.22f; // degrees per pixel (smooth FPS feel)
+    // Raw hardware counts (zero Windows acceleration) with comfortable reduced horizontal sensitivity
+    const float sensYaw   = 0.08f; // degrees per raw count (left/right)
+    const float sensPitch = 0.09f; // degrees per raw count (up/down)
     __try {
         // Horizontal mouse -> rotate droid/camera yaw (lookOrientation at +0x88: rvec, lvec, uvec)
         if (dx != 0) {
-            float rad = (float)dx * sensDeg * (3.14159265f / 180.0f);
+            float rad = (float)dx * sensYaw * (3.14159265f / 180.0f);
             float c = cosf(rad);
             float s = sinf(rad);
             float* m = (float*)(localPlayer + 0x88); // m[0..2]=rvec, m[3..5]=lvec, m[6..8]=uvec
@@ -386,12 +428,72 @@ static void Controls_OnGameTick() {
             if (!isfinite(minP) || minP >= -1.0f || minP < -89.0f) minP = -65.0f;
             if (!isfinite(maxP) || maxP <=  1.0f || maxP >  89.0f) maxP =  65.0f;
             if (!isfinite(pitch)) pitch = 0.0f;
-            pitch -= (float)dy * sensDeg; // mouse UP (dy < 0) looks UP (+pitch)
+            pitch -= (float)dy * sensPitch; // mouse UP (dy < 0) looks UP (+pitch)
             if (pitch < minP) pitch = minP;
             if (pitch > maxP) pitch = maxP;
         }
     } __except(EXCEPTION_EXECUTE_HANDLER) {
     }
+}
+
+// =========================================================================
+// DirectInput Keyboard Remap Hook (active ONLY while '²' Mouselook is ON)
+// Maps Z/W (DIK_W 0x11) -> Forward (DIK_UP 0xC8),
+//      S   (DIK_S 0x1F) -> Backward (DIK_DOWN 0xD0),
+//      Left Mouse Click -> Arm Action (DIK_S 0x1F)
+// =========================================================================
+typedef HRESULT (WINAPI *PFN_DirectInputCreateA)(HINSTANCE, DWORD, void**, void*);
+typedef HRESULT (STDMETHODCALLTYPE *PFN_DICreateDevice)(void* self, const GUID* rguid, void** ppDev, void* pUnk);
+typedef HRESULT (STDMETHODCALLTYPE *PFN_DIGetDeviceState)(void* self, DWORD cbData, LPVOID lpvData);
+
+static PFN_DirectInputCreateA g_origDirectInputCreateA = nullptr;
+static PFN_DICreateDevice     g_origDICreateDevice     = nullptr;
+static PFN_DIGetDeviceState   g_origDIGetDeviceState   = nullptr;
+
+static bool PatchVtableSlot(void* comObj, int slotIdx, void* newFn, void** outOrig) {
+    if (!comObj) return false;
+    void** vtbl = *(void***)comObj;
+    if (!vtbl) return false;
+    if (vtbl[slotIdx] == newFn) return true;
+    DWORD oldProt = 0;
+    if (!VirtualProtect(&vtbl[slotIdx], sizeof(void*), PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+    if (outOrig && !*outOrig) *outOrig = vtbl[slotIdx];
+    vtbl[slotIdx] = newFn;
+    DWORD dummy = 0;
+    VirtualProtect(&vtbl[slotIdx], sizeof(void*), oldProt, &dummy);
+    return true;
+}
+
+static HRESULT STDMETHODCALLTYPE Hook_DIGetDeviceState(void* self, DWORD cbData, LPVOID lpvData) {
+    HRESULT hr = g_origDIGetDeviceState ? g_origDIGetDeviceState(self, cbData, lpvData) : E_FAIL;
+    if (SUCCEEDED(hr) && cbData == 256 && lpvData && g_mouseLookActive) {
+        uint8_t* keys = (uint8_t*)lpvData;
+        bool zDown   = (keys[0x11] & 0x80) != 0; // DIK_W ('Z' on AZERTY, 'W' on QWERTY)
+        bool sDown   = (keys[0x1F] & 0x80) != 0; // DIK_S ('S')
+        bool lmbDown = (g_mouseLmbDown != 0);
+
+        if (zDown) keys[0xC8] |= 0x80;           // DIK_UP (Forward)
+        if (sDown) keys[0xD0] |= 0x80;           // DIK_DOWN (Backward)
+        keys[0x11] = 0;                          // Suppress raw W/Z action
+        keys[0x1F] = lmbDown ? 0x80 : 0x00;      // Left Click triggers S (droid arm)!
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE Hook_DICreateDevice(void* self, const GUID* rguid, void** ppDev, void* pUnk) {
+    HRESULT hr = g_origDICreateDevice ? g_origDICreateDevice(self, rguid, ppDev, pUnk) : E_FAIL;
+    if (SUCCEEDED(hr) && ppDev && *ppDev) {
+        PatchVtableSlot(*ppDev, 9, (void*)&Hook_DIGetDeviceState, (void**)&g_origDIGetDeviceState);
+    }
+    return hr;
+}
+
+static HRESULT WINAPI Hook_DirectInputCreateA(HINSTANCE hInst, DWORD dwVer, void** ppDI, void* pUnk) {
+    HRESULT hr = g_origDirectInputCreateA ? g_origDirectInputCreateA(hInst, dwVer, ppDI, pUnk) : E_FAIL;
+    if (SUCCEEDED(hr) && ppDI && *ppDI) {
+        PatchVtableSlot(*ppDI, 3, (void*)&Hook_DICreateDevice, (void**)&g_origDICreateDevice);
+    }
+    return hr;
 }
 
 static int __cdecl Hook_sithMain_Tick() {
@@ -850,8 +952,9 @@ void InstallEngineHooks() {
     bool a4 = PatchIATByName("WINMM.dll", "auxGetVolume",    (void*)&Hook_auxGetVolume,    nullptr);
     bool a5 = PatchIATByName("WINMM.dll", "auxSetVolume",    (void*)&Hook_auxSetVolume,    nullptr);
     bool ds = PatchIATByName("DSOUND.dll", "DirectSoundCreate", (void*)&Hook_DirectSoundCreate, nullptr);
-    DWHD_Log("CD-Audio & Zero-Freeze DirectSound IAT hooks installed: mci/aux=%d/%d/%d/%d/%d dsound=%d",
-             (int)a1, (int)a2, (int)a3, (int)a4, (int)a5, (int)ds);
+    bool di = PatchIATByName("DINPUT.dll", "DirectInputCreateA", (void*)&Hook_DirectInputCreateA, (void**)&g_origDirectInputCreateA);
+    DWHD_Log("CD-Audio, DirectSound & DirectInput IAT hooks installed: mci/aux=%d/%d/%d/%d/%d dsound=%d dinput=%d",
+             (int)a1, (int)a2, (int)a3, (int)a4, (int)a5, (int)ds, (int)di);
 }
 
 } // namespace DWHD

@@ -176,15 +176,15 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             char editionLine[128];
             if (g_detectedLang == 1) {
                 _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
-                            "Version detectee : Francaise (v1.01)  |  Patch v%s", DWHD_VERSION);
+                            "Version detectee : Francaise (v1.01)  |  DroidWorks HD v%s", DWHD_VERSION);
             } else if (g_detectedLang == 0) {
                 _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
-                            "Detected version: English (v1.0)  |  Patch v%s", DWHD_VERSION);
+                            "Detected version: English (v1.0)  |  DroidWorks HD v%s", DWHD_VERSION);
             } else {
                 _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
                             g_isFrench
-                                ? "Executable non reconnu / introuvable  |  Patch v%s"
-                                : "Executable unknown / missing  |  Patch v%s",
+                                ? "Executable non reconnu / introuvable  |  DroidWorks HD v%s"
+                                : "Executable unknown / missing  |  DroidWorks HD v%s",
                             DWHD_VERSION);
             }
             mkLabel(editionLine, 20, 44, 440, 20, g_fontSmall, SS_CENTER);
@@ -401,10 +401,14 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
 
-    HWND hwnd = CreateWindowA("DroidWorksHDLauncher",
-                              g_isFrench
-                                  ? "Star Wars: DroidWorks HD - Lanceur"
-                                  : "Star Wars: DroidWorks HD - Launcher",
+    char winTitle[128];
+    _snprintf_s(winTitle, sizeof(winTitle), _TRUNCATE,
+                g_isFrench
+                    ? "Star Wars: DroidWorks HD v%s - Lanceur"
+                    : "Star Wars: DroidWorks HD v%s - Launcher",
+                DWHD_VERSION);
+
+    HWND hwnd = CreateWindowA("DroidWorksHDLauncher", winTitle,
                               style, x, y, w, h, nullptr, nullptr, hInst, nullptr);
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);

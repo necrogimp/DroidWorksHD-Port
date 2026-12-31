@@ -1,9 +1,9 @@
 #pragma once
 
-#define DWHD_VERSION        "1.5.3"
+#define DWHD_VERSION        "1.5.4"
 #define DWHD_VERSION_MAJOR  1
 #define DWHD_VERSION_MINOR  5
-#define DWHD_VERSION_PATCH  3
+#define DWHD_VERSION_PATCH  4
 
 #define DWHD_GITHUB_OWNER   "necrogimp"
 #define DWHD_GITHUB_REPO    "DroidWorksHD-Port"

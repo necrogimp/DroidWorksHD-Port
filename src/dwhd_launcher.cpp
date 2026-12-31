@@ -27,7 +27,8 @@ enum ControlId {
     ID_EDIT_ROOM    = 305,
     ID_EDIT_VOL_MUS = 306,
     ID_EDIT_VOL_SFX = 307,
-    ID_CHK_WINDOWED = 303
+    ID_CHK_WINDOWED = 303,
+    ID_CHK_FRENCH   = 308
 };
 
 static char g_dir[MAX_PATH] = {0};
@@ -47,6 +48,17 @@ static HFONT g_fontNormal = nullptr;
 static HFONT g_fontBold = nullptr;
 static HFONT g_fontSmall = nullptr;
 
+static HWND g_hLblEdition = nullptr;
+static HWND g_hLblMode = nullptr;
+static HWND g_hLblName = nullptr;
+static HWND g_hLblIP = nullptr;
+static HWND g_hLblNet = nullptr;
+static HWND g_hLblRoom = nullptr;
+static HWND g_hLblMus = nullptr;
+static HWND g_hLblSfx = nullptr;
+static HWND g_hLblHint = nullptr;
+static HWND g_hBtnPlay = nullptr;
+static HWND g_hChkFrench = nullptr;
 static HWND g_hRadioSolo = nullptr;
 static HWND g_hRadioHost = nullptr;
 static HWND g_hRadioJoin = nullptr;
@@ -72,7 +84,6 @@ static void DetectGameExecutable() {
     if (lang >= 0) {
         strncpy_s(g_targetExe, cand1, _TRUNCATE);
         g_detectedLang = lang;
-        g_isFrench = (lang == 1);
         return;
     }
 
@@ -80,7 +91,6 @@ static void DetectGameExecutable() {
     if (lang >= 0) {
         strncpy_s(g_targetExe, cand2, _TRUNCATE);
         g_detectedLang = lang;
-        g_isFrench = (lang == 1);
         return;
     }
 
@@ -93,9 +103,6 @@ static void DetectGameExecutable() {
     }
 
     g_detectedLang = -1;
-    // Default UI language to OS locale if executable is unknown/missing
-    LANGID sysLang = GetUserDefaultUILanguage();
-    g_isFrench = (PRIMARYLANGID(sysLang) == LANG_FRENCH);
 }
 
 static void SaveSettingsToIni() {
@@ -200,6 +207,57 @@ static void LaunchGame(HWND hwnd) {
     }
 }
 
+static void RefreshLauncherLanguage(HWND hwnd) {
+    char winTitle[128];
+    _snprintf_s(winTitle, sizeof(winTitle), _TRUNCATE,
+                g_isFrench
+                    ? "Star Wars: DroidWorks HD v%s - Lanceur"
+                    : "Star Wars: DroidWorks HD v%s - Launcher",
+                DWHD_VERSION);
+    SetWindowTextA(hwnd, winTitle);
+
+    char editionLine[128];
+    if (g_detectedLang == 1) {
+        _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
+                    g_isFrench
+                        ? "Jeu detecte : Francais (v1.01)  |  DroidWorks HD v%s"
+                        : "Detected game: French (v1.01)  |  DroidWorks HD v%s",
+                    DWHD_VERSION);
+    } else if (g_detectedLang == 0) {
+        _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
+                    g_isFrench
+                        ? "Jeu detecte : Anglais (v1.0)  |  DroidWorks HD v%s"
+                        : "Detected game: English (v1.0)  |  DroidWorks HD v%s",
+                    DWHD_VERSION);
+    } else {
+        _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
+                    g_isFrench
+                        ? "Executable non reconnu / introuvable  |  DroidWorks HD v%s"
+                        : "Executable unknown / missing  |  DroidWorks HD v%s",
+                    DWHD_VERSION);
+    }
+    if (g_hLblEdition) SetWindowTextA(g_hLblEdition, editionLine);
+    if (g_hBtnUpdate)  SetWindowTextA(g_hBtnUpdate, g_isFrench ? "Mettre a jour" : "Update now");
+    if (g_hLblMode)    SetWindowTextA(g_hLblMode, g_isFrench ? "Mode de jeu :" : "Game mode:");
+    if (g_hRadioHost)  SetWindowTextA(g_hRadioHost, g_isFrench ? "Co-op : Heberger (F5)" : "Co-op: Host (F5)");
+    if (g_hRadioJoin)  SetWindowTextA(g_hRadioJoin, g_isFrench ? "Co-op : Rejoindre (F6)" : "Co-op: Join (F6)");
+    if (g_hLblName)    SetWindowTextA(g_hLblName, g_isFrench ? "Pseudo :" : "Name:");
+    if (g_hLblIP)      SetWindowTextA(g_hLblIP, g_isFrench ? "IP Hote :" : "Host IP:");
+    if (g_hLblNet)     SetWindowTextA(g_hLblNet, g_isFrench ? "Reseau Co-op :" : "Co-op network:");
+    if (g_hLblRoom)    SetWindowTextA(g_hLblRoom, g_isFrench ? "Salon PurrNet :" : "PurrNet Room:");
+    if (g_hLblMus)     SetWindowTextA(g_hLblMus, g_isFrench ? "Musique (%) :" : "Music (%):");
+    if (g_hLblSfx)     SetWindowTextA(g_hLblSfx, g_isFrench ? "Sons (%) :" : "SFX (%):");
+    if (g_hChkWin)     SetWindowTextA(g_hChkWin,
+                                      g_isFrench
+                                          ? "Mode fenetre (sinon plein ecran 1080p sans bordure)"
+                                          : "Windowed mode (otherwise borderless 1080p fullscreen)");
+    if (g_hLblHint)    SetWindowTextA(g_hLblHint,
+                                      g_isFrench
+                                          ? "En jeu : F5 Heberger | F6 Rejoindre | F8 TP | F9 HUD | ² Souris+Clavier"
+                                          : "In-game: F5 Host | F6 Join | F8 TP | F9 HUD | ` Mouse+Keyboard");
+    if (g_hBtnPlay)    SetWindowTextA(g_hBtnPlay, g_isFrench ? "JOUER" : "PLAY");
+}
+
 static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE: {
@@ -219,21 +277,7 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
             mkLabel("STAR WARS : DROIDWORKS HD", 20, 14, 440, 28, g_fontTitle, SS_CENTER);
 
-            char editionLine[128];
-            if (g_detectedLang == 1) {
-                _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
-                            "Version detectee : Francaise (v1.01)  |  DroidWorks HD v%s", DWHD_VERSION);
-            } else if (g_detectedLang == 0) {
-                _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
-                            "Detected version: English (v1.0)  |  DroidWorks HD v%s", DWHD_VERSION);
-            } else {
-                _snprintf_s(editionLine, sizeof(editionLine), _TRUNCATE,
-                            g_isFrench
-                                ? "Executable non reconnu / introuvable  |  DroidWorks HD v%s"
-                                : "Executable unknown / missing  |  DroidWorks HD v%s",
-                            DWHD_VERSION);
-            }
-            mkLabel(editionLine, 20, 44, 440, 20, g_fontSmall, SS_CENTER);
+            g_hLblEdition = mkLabel("", 20, 44, 440, 20, g_fontSmall, SS_CENTER);
 
             // Update status bar + Update button at top (right under version)
             g_hStatusUpdate = mkLabel(
@@ -245,16 +289,20 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                                          334, 72, 118, 26, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
             SendMessageA(g_hBtnUpdate, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
-            // Multiplayer Mode
-            mkLabel(g_isFrench ? "Mode de jeu :" : "Game mode:", 28, 112, 120, 20, g_fontBold);
+            // Multiplayer Mode + Launcher UI language toggle (FR checkbox)
+            g_hLblMode = mkLabel("", 28, 112, 160, 20, g_fontBold);
+            g_hChkFrench = CreateWindowA("BUTTON", "Francais",
+                                         WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                         376, 110, 80, 22, hwnd, (HMENU)ID_CHK_FRENCH, nullptr, nullptr);
+            SendMessageA(g_hChkFrench, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
+            if (g_isFrench) SendMessageA(g_hChkFrench, BM_SETCHECK, BST_CHECKED, 0);
+
             g_hRadioSolo = CreateWindowA("BUTTON", "Solo", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP,
                                          28, 136, 75, 22, hwnd, (HMENU)ID_RADIO_SOLO, nullptr, nullptr);
-            g_hRadioHost = CreateWindowA("BUTTON",
-                                         g_isFrench ? "Co-op : Heberger (F5)" : "Co-op: Host (F5)",
+            g_hRadioHost = CreateWindowA("BUTTON", "",
                                          WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
                                          108, 136, 170, 22, hwnd, (HMENU)ID_RADIO_HOST, nullptr, nullptr);
-            g_hRadioJoin = CreateWindowA("BUTTON",
-                                         g_isFrench ? "Co-op : Rejoindre (F6)" : "Co-op: Join (F6)",
+            g_hRadioJoin = CreateWindowA("BUTTON", "",
                                          WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON,
                                          284, 136, 172, 22, hwnd, (HMENU)ID_RADIO_JOIN, nullptr, nullptr);
             SendMessageA(g_hRadioSolo, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
@@ -262,21 +310,20 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             SendMessageA(g_hRadioJoin, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
             // Name & IP inputs
-            mkLabel(g_isFrench ? "Pseudo :" : "Name:", 28, 172, 65, 22, g_fontNormal);
-            g_hEditName = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
-                                          g_isFrench ? "Joueur1" : "Player1",
+            g_hLblName = mkLabel("", 28, 172, 65, 22, g_fontNormal);
+            g_hEditName = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "Player1",
                                           WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                           95, 169, 125, 24, hwnd, (HMENU)ID_EDIT_NAME, nullptr, nullptr);
             SendMessageA(g_hEditName, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
-            mkLabel(g_isFrench ? "IP Hote :" : "Host IP:", 235, 172, 62, 22, g_fontNormal);
+            g_hLblIP = mkLabel("", 235, 172, 62, 22, g_fontNormal);
             g_hEditIP = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "auto",
                                         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                         300, 169, 152, 24, hwnd, (HMENU)ID_EDIT_IP, nullptr, nullptr);
             SendMessageA(g_hEditIP, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
             // Transport selection (UDP LAN/IP vs PurrNet Relay vs Steam Spacewar)
-            mkLabel(g_isFrench ? "Reseau Co-op :" : "Co-op network:", 28, 202, 120, 20, g_fontBold);
+            g_hLblNet = mkLabel("", 28, 202, 160, 20, g_fontBold);
             g_hRadioTrUdp = CreateWindowA("BUTTON", "UDP (LAN/IP)",
                                           WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP,
                                           28, 224, 118, 22, hwnd, (HMENU)ID_RADIO_TR_UDP, nullptr, nullptr);
@@ -290,43 +337,38 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             SendMessageA(g_hRadioTrPurr, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
             SendMessageA(g_hRadioTrSteam, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
-            mkLabel(g_isFrench ? "Salon PurrNet :" : "PurrNet Room:", 28, 254, 102, 22, g_fontNormal);
+            g_hLblRoom = mkLabel("", 28, 254, 102, 22, g_fontNormal);
             g_hEditRoom = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "DroidWorks-Coop",
                                           WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                           134, 251, 318, 24, hwnd, (HMENU)ID_EDIT_ROOM, nullptr, nullptr);
             SendMessageA(g_hEditRoom, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
-            mkLabel(g_isFrench ? "Musique (%) :" : "Music (%):", 28, 286, 92, 22, g_fontNormal);
+            g_hLblMus = mkLabel("", 28, 286, 92, 22, g_fontNormal);
             g_hEditVolMus = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "85",
                                             WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER,
                                             124, 283, 56, 24, hwnd, (HMENU)ID_EDIT_VOL_MUS, nullptr, nullptr);
             SendMessageA(g_hEditVolMus, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
-            mkLabel(g_isFrench ? "Sons (%) :" : "SFX (%):", 210, 286, 76, 22, g_fontNormal);
+            g_hLblSfx = mkLabel("", 210, 286, 76, 22, g_fontNormal);
             g_hEditVolSfx = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "85",
                                             WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER,
                                             290, 283, 56, 24, hwnd, (HMENU)ID_EDIT_VOL_SFX, nullptr, nullptr);
             SendMessageA(g_hEditVolSfx, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
-            g_hChkWin = CreateWindowA("BUTTON",
-                                      g_isFrench
-                                          ? "Mode fenetre (sinon plein ecran 1080p sans bordure)"
-                                          : "Windowed mode (otherwise borderless 1080p fullscreen)",
+            g_hChkWin = CreateWindowA("BUTTON", "",
                                       WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
                                       28, 314, 420, 22, hwnd, (HMENU)ID_CHK_WINDOWED, nullptr, nullptr);
             SendMessageA(g_hChkWin, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
-            mkLabel(g_isFrench
-                        ? "En jeu : F5 Heberger | F6 Rejoindre | F8 TP | F9 HUD | ² Souris+Clavier"
-                        : "In-game: F5 Host | F6 Join | F8 TP | F9 HUD | ` Mouse+Keyboard",
-                    16, 342, 448, 20, g_fontSmall, SS_CENTER);
+            g_hLblHint = mkLabel("", 16, 342, 448, 20, g_fontSmall, SS_CENTER);
 
             // Play button at bottom (natural flow after choosing settings)
-            HWND btnPlay = CreateWindowA("BUTTON",
-                                         g_isFrench ? "JOUER" : "PLAY",
-                                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_DEFPUSHBUTTON,
-                                         90, 368, 300, 44, hwnd, (HMENU)ID_BTN_PLAY, nullptr, nullptr);
-            SendMessageA(btnPlay, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+            g_hBtnPlay = CreateWindowA("BUTTON", "",
+                                       WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_DEFPUSHBUTTON,
+                                       90, 368, 300, 44, hwnd, (HMENU)ID_BTN_PLAY, nullptr, nullptr);
+            SendMessageA(g_hBtnPlay, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+
+            RefreshLauncherLanguage(hwnd);
 
             // Load current settings from DroidWorksHD.ini
             char mpMode[16] = "off";
@@ -472,6 +514,11 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             } else if (id == ID_BTN_UPDATE) {
                 StartAutoUpdate(hwnd);
                 return 0;
+            } else if (id == ID_CHK_FRENCH) {
+                g_isFrench = (SendMessageA(g_hChkFrench, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                WritePrivateProfileStringA("Launcher", "Language", g_isFrench ? "fr" : "en", g_ini);
+                RefreshLauncherLanguage(hwnd);
+                return 0;
             }
             break;
         }
@@ -503,6 +550,12 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     _snprintf_s(g_ini, sizeof(g_ini), _TRUNCATE, "%s\\DroidWorksHD.ini", g_dir);
 
     DetectGameExecutable();
+
+    // Launcher UI is English by default (independent of the installed game's language);
+    // respects saved [Launcher] Language=fr if user checked the "Francais" checkbox.
+    char uiLang[16] = "en";
+    GetPrivateProfileStringA("Launcher", "Language", "en", uiLang, sizeof(uiLang), g_ini);
+    g_isFrench = (_stricmp(uiLang, "fr") == 0);
 
     WNDCLASSA wc = {};
     wc.lpfnWndProc = LauncherWndProc;

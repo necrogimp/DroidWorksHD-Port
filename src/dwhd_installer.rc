@@ -1,0 +1,6 @@
+#include "dwhd_installer_res.h"
+
+IDR_PATCH_DDRAW    RCDATA "..\\build\\ddraw.dll"
+IDR_PATCH_LAUNCHER RCDATA "..\\build\\DroidWorksLauncher.exe"
+IDR_PATCH_INI      RCDATA "..\\config\\DroidWorksHD.ini"
+IDR_PATCH_README   RCDATA "..\\config\\LISEZMOI_FR.txt"

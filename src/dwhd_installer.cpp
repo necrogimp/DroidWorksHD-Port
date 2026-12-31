@@ -11,6 +11,7 @@
 #include <string>
 #include "dwhd_version.h"
 #include "dwhd_updater.h"
+#include "dwhd_installer_res.h"
 
 // =========================================================================
 // DroidWorks HD Installer / Patcher
@@ -406,52 +407,77 @@ static bool TryAutoCopySteamApiDll(const char* installDir) {
     return false;
 }
 
+static bool WriteEmbeddedResource(int resId, const char* dstPath, DWORD* outErr) {
+    if (outErr) *outErr = 0;
+    HRSRC hRes = FindResourceA(nullptr, MAKEINTRESOURCEA(resId), RT_RCDATA);
+    if (!hRes) { if (outErr) *outErr = ERROR_RESOURCE_DATA_NOT_FOUND; return false; }
+    DWORD sz = SizeofResource(nullptr, hRes);
+    HGLOBAL hMem = LoadResource(nullptr, hRes);
+    if (!hMem || sz == 0) { if (outErr) *outErr = ERROR_RESOURCE_DATA_NOT_FOUND; return false; }
+    const void* data = LockResource(hMem);
+    if (!data) { if (outErr) *outErr = ERROR_RESOURCE_DATA_NOT_FOUND; return false; }
+
+    HANDLE hOut = CreateFileA(dstPath, GENERIC_WRITE, 0, nullptr,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hOut == INVALID_HANDLE_VALUE) {
+        if (outErr) *outErr = GetLastError();
+        return false;
+    }
+    DWORD written = 0;
+    BOOL ok = WriteFile(hOut, data, sz, &written, nullptr) && written == sz;
+    if (!ok && outErr) *outErr = GetLastError();
+    CloseHandle(hOut);
+    return ok != FALSE;
+}
+
+static bool InstallOverlayFile(const char* fileName, int resId, const char* dstPath, bool overwrite, DWORD* outErr) {
+    if (outErr) *outErr = 0;
+    if (!overwrite && FileExists(dstPath)) return true;
+
+    char src[MAX_PATH];
+    if (FindSourceFile(fileName, src, sizeof(src))) {
+        if (CopyFileA(src, dstPath, overwrite ? FALSE : TRUE)) return true;
+        if (outErr) *outErr = GetLastError();
+        return false;
+    }
+    return WriteEmbeddedResource(resId, dstPath, outErr);
+}
+
 static void DoInstall(HWND hwnd) {
     RefreshDetectionStatus();
     if (g_detectedLang < 0) return;
 
-    const char* required[] = { "ddraw.dll", "DroidWorksLauncher.exe" };
-    char src[MAX_PATH];
+    struct OverlayItem { const char* name; int resId; };
+    const OverlayItem required[] = {
+        { "ddraw.dll",              IDR_PATCH_DDRAW    },
+        { "DroidWorksLauncher.exe", IDR_PATCH_LAUNCHER }
+    };
     char dst[MAX_PATH];
 
     for (int i = 0; i < 2; ++i) {
-        if (!FindSourceFile(required[i], src, sizeof(src))) {
+        _snprintf_s(dst, sizeof(dst), _TRUNCATE, "%s\\%s", g_installDir, required[i].name);
+        DWORD errCode = 0;
+        if (!InstallOverlayFile(required[i].name, required[i].resId, dst, true, &errCode)) {
             char err[512];
             _snprintf_s(err, sizeof(err), _TRUNCATE,
                         g_uiFrench
-                            ? "Fichier source manquant : %s\nPlacez le patch dans le meme dossier ou dans patch\\"
-                            : "Missing source file: %s\nPlace the patch files in the same folder or in patch\\",
-                        required[i]);
-            MessageBoxA(hwnd, err, "DroidWorks HD Installer", MB_OK | MB_ICONERROR);
-            return;
-        }
-        _snprintf_s(dst, sizeof(dst), _TRUNCATE, "%s\\%s", g_installDir, required[i]);
-        if (!CopyFileA(src, dst, FALSE)) {
-            DWORD e = GetLastError();
-            char err[512];
-            _snprintf_s(err, sizeof(err), _TRUNCATE,
-                        g_uiFrench
-                            ? "Impossible de copier %s\n(Erreur Windows %lu)\n\nSi le jeu est dans Program Files, lancez l'installateur en tant qu'administrateur."
-                            : "Unable to copy %s\n(Windows Error %lu)\n\nIf the game is in Program Files, run the installer as Administrator.",
-                        dst, e);
+                            ? "Impossible d'installer %s\n(Erreur Windows %lu)\n\nSi le jeu est dans Program Files, lancez l'installateur en tant qu'administrateur."
+                            : "Unable to install %s\n(Windows Error %lu)\n\nIf the game is in Program Files, run the installer as Administrator.",
+                        dst, errCode);
             MessageBoxA(hwnd, err, "DroidWorks HD Installer", MB_OK | MB_ICONERROR);
             return;
         }
     }
 
-    // Copy DroidWorksHD.ini only if not already present (preserve existing user config)
+    // Install DroidWorksHD.ini only if not already present (preserve existing user config)
     _snprintf_s(dst, sizeof(dst), _TRUNCATE, "%s\\DroidWorksHD.ini", g_installDir);
-    if (!FileExists(dst) && FindSourceFile("DroidWorksHD.ini", src, sizeof(src))) {
-        CopyFileA(src, dst, TRUE);
-    }
+    InstallOverlayFile("DroidWorksHD.ini", IDR_PATCH_INI, dst, false, nullptr);
 
     // Ensure Language=auto so the launcher/DLL always follow the installed game
     WritePrivateProfileStringA("Gameplay", "Language", "auto", dst);
 
-    if (FindSourceFile("LISEZMOI_FR.txt", src, sizeof(src))) {
-        _snprintf_s(dst, sizeof(dst), _TRUNCATE, "%s\\LISEZMOI_FR.txt", g_installDir);
-        CopyFileA(src, dst, FALSE);
-    }
+    _snprintf_s(dst, sizeof(dst), _TRUNCATE, "%s\\LISEZMOI_FR.txt", g_installDir);
+    InstallOverlayFile("LISEZMOI_FR.txt", IDR_PATCH_README, dst, true, nullptr);
 
     // Replace classic Launch.exe (backing up to Launch_orig.exe once) so ALL existing
     // Windows Start Menu / Autorun shortcuts automatically open DroidWorksLauncher.exe!

@@ -34,8 +34,16 @@ if errorlevel 1 (
     exit /b 1
 )
 
+rc /nologo /fo "%OUT%\dwhd_installer.res" "%SRC%\dwhd_installer.rc"
+if errorlevel 1 (
+    popd
+    echo INSTALLER RESOURCE BUILD FAILED!
+    exit /b 1
+)
+
 cl /nologo /O2 /MT /EHsc /W3 /D_CRT_SECURE_NO_WARNINGS ^
    "%SRC%\dwhd_installer.cpp" "%SRC%\dwhd_updater.cpp" ^
+   "%OUT%\dwhd_installer.res" ^
    /Fe:"%OUT%\DroidWorksHD-Installer.exe" ^
    /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib winhttp.lib
 if errorlevel 1 (

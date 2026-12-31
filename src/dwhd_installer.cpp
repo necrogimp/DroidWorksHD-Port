@@ -1084,8 +1084,91 @@ static LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     return DefWindowProcA(hwnd, msg, wParam, lParam);
 }
 
-int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
+// Silent 1-click auto-update mode invoked by DroidWorksLauncher.exe:
+//   DroidWorksHD-Installer-vX.Y.Z.exe --auto-update "<gameDir>" [--elevated]
+static int RunAutoUpdateMode(const char* targetDir, bool alreadyElevated) {
+    if (!targetDir || !targetDir[0]) return 1;
+    strncpy_s(g_installDir, targetDir, _TRUNCATE);
+
+    // Wait briefly for the old DroidWorksLauncher.exe to exit so files can be replaced cleanly
+    char launcherDst[MAX_PATH], ddrawDst[MAX_PATH], launchDst[MAX_PATH], readmeDst[MAX_PATH], iniDst[MAX_PATH];
+    _snprintf_s(ddrawDst, sizeof(ddrawDst), _TRUNCATE, "%s\\ddraw.dll", g_installDir);
+    _snprintf_s(launcherDst, sizeof(launcherDst), _TRUNCATE, "%s\\DroidWorksLauncher.exe", g_installDir);
+    _snprintf_s(launchDst, sizeof(launchDst), _TRUNCATE, "%s\\Launch.exe", g_installDir);
+    _snprintf_s(readmeDst, sizeof(readmeDst), _TRUNCATE, "%s\\LISEZMOI_FR.txt", g_installDir);
+    _snprintf_s(iniDst, sizeof(iniDst), _TRUNCATE, "%s\\DroidWorksHD.ini", g_installDir);
+
+    DWORD err1 = 0, err2 = 0;
+    bool ok1 = false, ok2 = false;
+    for (int attempt = 0; attempt < 15; ++attempt) {
+        if (!ok1) ok1 = InstallOverlayFile("ddraw.dll", IDR_PATCH_DDRAW, ddrawDst, true, &err1);
+        if (!ok2) ok2 = InstallOverlayFile("DroidWorksLauncher.exe", IDR_PATCH_LAUNCHER, launcherDst, true, &err2);
+        if (ok1 && ok2) break;
+        if (err1 == ERROR_ACCESS_DENIED || err2 == ERROR_ACCESS_DENIED) break;
+        Sleep(250);
+    }
+
+    if ((!ok1 || !ok2) && (err1 == ERROR_ACCESS_DENIED || err2 == ERROR_ACCESS_DENIED) && !alreadyElevated) {
+        // Re-launch self elevated (UAC) to update Program Files (x86) seamlessly
+        char selfExe[MAX_PATH] = {};
+        GetModuleFileNameA(nullptr, selfExe, MAX_PATH);
+        char args[MAX_PATH + 64];
+        _snprintf_s(args, sizeof(args), _TRUNCATE, "--auto-update \"%s\" --elevated", g_installDir);
+        ShellExecuteA(nullptr, "runas", selfExe, args, nullptr, SW_SHOWNORMAL);
+        return 0;
+    }
+
+    if (!ok1 || !ok2) {
+        char msg[512];
+        _snprintf_s(msg, sizeof(msg), _TRUNCATE,
+                    "Auto-update failed (Error %lu / %lu).\nPlease run the installer manually.",
+                    (unsigned long)err1, (unsigned long)err2);
+        MessageBoxA(nullptr, msg, "DroidWorks HD Updater", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+
+    InstallOverlayFile("DroidWorksHD.ini", IDR_PATCH_INI, iniDst, false, nullptr);
+    InstallOverlayFile("LISEZMOI_FR.txt", IDR_PATCH_README, readmeDst, true, nullptr);
+    CopyFileA(launcherDst, launchDst, FALSE);
+
+    // Relaunch the updated DroidWorksLauncher.exe immediately!
+    STARTUPINFOA si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessA(launcherDst, nullptr, nullptr, nullptr, FALSE, 0, nullptr, g_installDir, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    return 0;
+}
+
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int nCmdShow) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    GetModuleFileNameA(nullptr, g_selfDir, MAX_PATH);
+    char* slash = strrchr(g_selfDir, '\\');
+    if (slash) *slash = 0;
+
+    // Check for --auto-update "<gameDir>" CLI mode
+    if (lpCmdLine && strstr(lpCmdLine, "--auto-update")) {
+        const char* p = strstr(lpCmdLine, "--auto-update") + 13;
+        while (*p == ' ' || *p == '\t') ++p;
+        char dirBuf[MAX_PATH] = {};
+        if (*p == '"') {
+            ++p;
+            size_t i = 0;
+            while (*p && *p != '"' && i + 1 < sizeof(dirBuf)) dirBuf[i++] = *p++;
+            dirBuf[i] = 0;
+        } else {
+            size_t i = 0;
+            while (*p && *p != ' ' && *p != '\t' && i + 1 < sizeof(dirBuf)) dirBuf[i++] = *p++;
+            dirBuf[i] = 0;
+        }
+        bool elevated = (strstr(lpCmdLine, "--elevated") != nullptr);
+        int rc = RunAutoUpdateMode(dirBuf, elevated);
+        CoUninitialize();
+        return rc;
+    }
 
     HMODULE hU32 = GetModuleHandleA("user32.dll");
     if (hU32) {
@@ -1096,10 +1179,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
 
     // English by default; user can toggle French live via the "Francais" checkbox
     g_uiFrench = false;
-
-    GetModuleFileNameA(nullptr, g_selfDir, MAX_PATH);
-    char* slash = strrchr(g_selfDir, '\\');
-    if (slash) *slash = 0;
 
     AutoDetectInstallDir();
 

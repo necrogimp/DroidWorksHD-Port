@@ -31,6 +31,9 @@ static char g_dir[MAX_PATH] = {0};
 static char g_ini[MAX_PATH] = {0};
 static char g_targetExe[MAX_PATH] = {0};
 static char g_releaseUrl[512] = DWHD_RELEASES_URL;
+static char g_installerUrl[512] = {0};
+static char g_latestTag[64] = {0};
+static bool g_downloadingUpdate = false;
 static bool g_isFrench = false;
 static int  g_detectedLang = -1; // 1 = FR, 0 = EN, -1 = unknown/missing
 
@@ -117,6 +120,31 @@ static void SaveSettingsToIni() {
 
     bool winMode = (SendMessageA(g_hChkWin, BM_GETCHECK, 0, 0) == BST_CHECKED);
     WritePrivateProfileStringA("Display", "Windowed", winMode ? "1" : "0", g_ini);
+}
+
+static void StartAutoUpdate(HWND hwnd) {
+    if (g_downloadingUpdate) return;
+    if (!g_installerUrl[0]) {
+        // Fallback to GitHub Releases page if no standalone installer asset was found
+        ShellExecuteA(hwnd, "open", g_releaseUrl, nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+
+    char tempDir[MAX_PATH] = {};
+    if (GetTempPathA(sizeof(tempDir), tempDir) == 0) {
+        ShellExecuteA(hwnd, "open", g_releaseUrl, nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    char tempExe[MAX_PATH];
+    _snprintf_s(tempExe, sizeof(tempExe), _TRUNCATE, "%sDroidWorksHD-AutoUpdate.exe", tempDir);
+
+    g_downloadingUpdate = true;
+    EnableWindow(g_hBtnUpdate, FALSE);
+    SetWindowTextA(g_hStatusUpdate,
+                   g_isFrench
+                       ? "Telechargement de la mise a jour..."
+                       : "Downloading update...");
+    DWHD_DownloadFileAsync(hwnd, g_installerUrl, tempExe);
 }
 
 static void LaunchGame(HWND hwnd) {
@@ -307,13 +335,29 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 char txt[256];
                 if (info->checked && info->updateAvailable) {
                     strncpy_s(g_releaseUrl, info->releaseUrl, _TRUNCATE);
+                    strncpy_s(g_installerUrl, info->installerUrl, _TRUNCATE);
+                    strncpy_s(g_latestTag, info->latestTag, _TRUNCATE);
                     _snprintf_s(txt, sizeof(txt), _TRUNCATE,
                                 g_isFrench
                                     ? "Nouvelle mise a jour disponible : %s"
                                     : "New update available: %s",
                                 info->latestTag);
                     SetWindowTextA(g_hStatusUpdate, txt);
+                    SetWindowTextA(g_hBtnUpdate, g_isFrench ? "Mettre a jour" : "Update now");
                     ShowWindow(g_hBtnUpdate, SW_SHOW);
+
+                    // Proactively offer 1-click automatic update at launcher startup
+                    if (g_installerUrl[0]) {
+                        char q[512];
+                        _snprintf_s(q, sizeof(q), _TRUNCATE,
+                                    g_isFrench
+                                        ? "Une nouvelle version de DroidWorks HD (%s) est disponible (actuelle : v%s).\n\nVoulez-vous la telecharger et l'installer automatiquement maintenant ?"
+                                        : "A new version of DroidWorks HD (%s) is available (current: v%s).\n\nDo you want to download and install it automatically now?",
+                                    info->latestTag, DWHD_VERSION);
+                        if (MessageBoxA(hwnd, q, "DroidWorks HD", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                            StartAutoUpdate(hwnd);
+                        }
+                    }
                 } else if (info->checked) {
                     _snprintf_s(txt, sizeof(txt), _TRUNCATE,
                                 g_isFrench
@@ -329,6 +373,42 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                     SetWindowTextA(g_hStatusUpdate, txt);
                 }
                 delete info;
+            }
+            return 0;
+        }
+        case WM_DWHD_DOWNLOAD_RESULT: {
+            DWHDDownloadResult* res = (DWHDDownloadResult*)lParam;
+            g_downloadingUpdate = false;
+            EnableWindow(g_hBtnUpdate, TRUE);
+            if (res) {
+                if (res->ok) {
+                    SetWindowTextA(g_hStatusUpdate,
+                                   g_isFrench ? "Installation de la mise a jour..." : "Installing update...");
+                    char cmdLine[MAX_PATH * 2 + 64];
+                    _snprintf_s(cmdLine, sizeof(cmdLine), _TRUNCATE,
+                                "\"%s\" --auto-update \"%s\"", res->savedPath, g_dir);
+                    STARTUPINFOA si = {};
+                    si.cb = sizeof(si);
+                    PROCESS_INFORMATION pi = {};
+                    if (CreateProcessA(res->savedPath, cmdLine, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+                        CloseHandle(pi.hThread);
+                        CloseHandle(pi.hProcess);
+                        PostQuitMessage(0); // Exit immediately so updater can replace DroidWorksLauncher.exe
+                    } else {
+                        MessageBoxA(hwnd,
+                                    g_isFrench
+                                        ? "Impossible de lancer l'installateur de mise a jour."
+                                        : "Unable to launch the update installer.",
+                                    "DroidWorks HD", MB_OK | MB_ICONERROR);
+                    }
+                } else {
+                    SetWindowTextA(g_hStatusUpdate,
+                                   g_isFrench ? "Echec du telechargement." : "Download failed.");
+                    MessageBoxA(hwnd,
+                                res->errorMsg[0] ? res->errorMsg : "Download failed.",
+                                "DroidWorks HD", MB_OK | MB_ICONERROR);
+                }
+                delete res;
             }
             return 0;
         }
@@ -351,7 +431,7 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 LaunchGame(hwnd);
                 return 0;
             } else if (id == ID_BTN_UPDATE) {
-                ShellExecuteA(hwnd, "open", g_releaseUrl, nullptr, nullptr, SW_SHOWNORMAL);
+                StartAutoUpdate(hwnd);
                 return 0;
             }
             break;

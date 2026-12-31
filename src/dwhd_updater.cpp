@@ -66,7 +66,7 @@ int DWHD_DetectExeLanguage(const char* exePath, unsigned long* outTimestamp) {
     return -1;
 }
 
-static bool ExtractJsonString(const char* json, const char* key, char* outBuf, size_t outSize) {
+static bool ExtractJsonStringFrom(const char* json, const char* key, char* outBuf, size_t outSize, const char** outNext = nullptr) {
     if (!json || !key || !outBuf || outSize == 0) return false;
     outBuf[0] = 0;
 
@@ -90,7 +90,27 @@ static bool ExtractJsonString(const char* json, const char* key, char* outBuf, s
         outBuf[i++] = *p++;
     }
     outBuf[i] = 0;
+    if (outNext) *outNext = (*p == '"') ? (p + 1) : p;
     return i > 0;
+}
+
+static bool ExtractInstallerAssetUrl(const char* json, char* outUrl, size_t outSize) {
+    outUrl[0] = 0;
+    const char* cursor = json;
+    char cand[512];
+    while (cursor && *cursor) {
+        const char* next = nullptr;
+        if (!ExtractJsonStringFrom(cursor, "browser_download_url", cand, sizeof(cand), &next)) {
+            break;
+        }
+        cursor = next;
+        size_t len = strlen(cand);
+        if (strstr(cand, "DroidWorksHD-Installer") && len > 4 && _stricmp(cand + len - 4, ".exe") == 0) {
+            strncpy_s(outUrl, outSize, cand, _TRUNCATE);
+            return true;
+        }
+    }
+    return false;
 }
 
 static DWORD WINAPI UpdateCheckThread(LPVOID param) {
@@ -152,7 +172,7 @@ static DWORD WINAPI UpdateCheckThread(LPVOID param) {
                             &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX);
 
         if (statusCode == 200) {
-            const size_t kMaxBody = 65535;
+            const size_t kMaxBody = 131071;
             char* body = (char*)calloc(1, kMaxBody + 1);
             if (body) {
                 size_t total = 0;
@@ -166,9 +186,10 @@ static DWORD WINAPI UpdateCheckThread(LPVOID param) {
                 }
                 body[total] = 0;
 
-                if (ExtractJsonString(body, "tag_name", info->latestTag, sizeof(info->latestTag))) {
+                if (ExtractJsonStringFrom(body, "tag_name", info->latestTag, sizeof(info->latestTag))) {
                     info->checked = true;
-                    ExtractJsonString(body, "html_url", info->releaseUrl, sizeof(info->releaseUrl));
+                    ExtractJsonStringFrom(body, "html_url", info->releaseUrl, sizeof(info->releaseUrl));
+                    ExtractInstallerAssetUrl(body, info->installerUrl, sizeof(info->installerUrl));
                     info->updateAvailable = DWHD_IsNewerVersion(
                         info->latestTag,
                         DWHD_VERSION_MAJOR, DWHD_VERSION_MINOR, DWHD_VERSION_PATCH);
@@ -201,4 +222,114 @@ static DWORD WINAPI UpdateCheckThread(LPVOID param) {
 void DWHD_CheckForUpdatesAsync(HWND notifyHwnd) {
     HANDLE hThread = CreateThread(nullptr, 0, UpdateCheckThread, (LPVOID)notifyHwnd, 0, nullptr);
     if (hThread) CloseHandle(hThread);
+}
+
+// =========================================================================
+// Background HTTPS File Downloader (follows GitHub Releases 302 redirects)
+// =========================================================================
+struct DownloadJob {
+    HWND hwnd;
+    char url[512];
+    char destPath[MAX_PATH];
+};
+
+static DWORD WINAPI DownloadThread(LPVOID param) {
+    DownloadJob* job = (DownloadJob*)param;
+    DWHDDownloadResult* res = new DWHDDownloadResult();
+    ZeroMemory(res, sizeof(*res));
+    strncpy_s(res->savedPath, job->destPath, _TRUNCATE);
+
+    wchar_t wUrl[512] = {};
+    MultiByteToWideChar(CP_UTF8, 0, job->url, -1, wUrl, _countof(wUrl));
+
+    URL_COMPONENTS uc = {};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256] = {}, path[1024] = {};
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = _countof(host);
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = _countof(path);
+
+    if (!WinHttpCrackUrl(wUrl, 0, 0, &uc)) {
+        strncpy_s(res->errorMsg, "Invalid download URL", _TRUNCATE);
+    } else {
+        HINTERNET hSess = WinHttpOpen(L"DroidWorksHD-Updater/1.0",
+                                      WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (hSess) {
+            WinHttpSetTimeouts(hSess, 10000, 10000, 15000, 30000);
+            HINTERNET hConn = WinHttpConnect(hSess, host, uc.nPort, 0);
+            if (hConn) {
+                DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+                HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", path, nullptr,
+                                                    WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+                if (hReq) {
+                    DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+                    WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
+
+                    if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                        WinHttpReceiveResponse(hReq, nullptr)) {
+                        DWORD statusCode = 0, sz = sizeof(statusCode);
+                        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                            WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &sz, WINHTTP_NO_HEADER_INDEX);
+                        if (statusCode == 200) {
+                            HANDLE hOut = CreateFileA(job->destPath, GENERIC_WRITE, 0, nullptr,
+                                                      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                            if (hOut != INVALID_HANDLE_VALUE) {
+                                BYTE buf[16384];
+                                DWORD avail = 0, totalWritten = 0;
+                                bool writeOk = true;
+                                while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+                                    DWORD toRead = (avail < sizeof(buf)) ? avail : (DWORD)sizeof(buf);
+                                    DWORD read = 0, written = 0;
+                                    if (!WinHttpReadData(hReq, buf, toRead, &read) || read == 0) break;
+                                    if (!WriteFile(hOut, buf, read, &written, nullptr) || written != read) {
+                                        writeOk = false;
+                                        break;
+                                    }
+                                    totalWritten += written;
+                                }
+                                CloseHandle(hOut);
+                                if (writeOk && totalWritten > 65536) {
+                                    res->ok = true;
+                                } else {
+                                    DeleteFileA(job->destPath);
+                                    strncpy_s(res->errorMsg, "Incomplete download", _TRUNCATE);
+                                }
+                            } else {
+                                strncpy_s(res->errorMsg, "Cannot write temp installer", _TRUNCATE);
+                            }
+                        } else {
+                            _snprintf_s(res->errorMsg, sizeof(res->errorMsg), _TRUNCATE, "HTTP %lu", statusCode);
+                        }
+                    } else {
+                        strncpy_s(res->errorMsg, "Download request failed", _TRUNCATE);
+                    }
+                    WinHttpCloseHandle(hReq);
+                }
+                WinHttpCloseHandle(hConn);
+            }
+            WinHttpCloseHandle(hSess);
+        }
+    }
+
+    HWND hwnd = job->hwnd;
+    delete job;
+    if (IsWindow(hwnd)) {
+        PostMessageA(hwnd, WM_DWHD_DOWNLOAD_RESULT, 0, (LPARAM)res);
+    } else {
+        delete res;
+    }
+    return 0;
+}
+
+void DWHD_DownloadFileAsync(HWND notifyHwnd, const char* httpsUrl, const char* destPath) {
+    if (!httpsUrl || !httpsUrl[0] || !destPath || !destPath[0]) return;
+    DownloadJob* job = new DownloadJob();
+    job->hwnd = notifyHwnd;
+    strncpy_s(job->url, httpsUrl, _TRUNCATE);
+    strncpy_s(job->destPath, destPath, _TRUNCATE);
+    HANDLE hThread = CreateThread(nullptr, 0, DownloadThread, job, 0, nullptr);
+    if (hThread) CloseHandle(hThread);
+    else delete job;
 }

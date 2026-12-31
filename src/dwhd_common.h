@@ -20,6 +20,7 @@ struct DWHDConfig {
     bool fixSlopes = true;      // physics delta stabilization on slopes
     bool debugLog = true;
     int musicVolume = 85;       // 0..100
+    int soundVolume = 85;       // 0..100
     char language[16] = "auto"; // "auto", "fr", "en" (resolved by executable / Lang\<FR|EN>)
 
     // Co-op Multiplayer settings ([Multiplayer] in DroidWorksHD.ini)

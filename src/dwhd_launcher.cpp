@@ -4,6 +4,7 @@
 #include <shellapi.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include "dwhd_version.h"
 #include "dwhd_updater.h"
 
@@ -24,6 +25,8 @@ enum ControlId {
     ID_EDIT_NAME    = 301,
     ID_EDIT_IP      = 302,
     ID_EDIT_ROOM    = 305,
+    ID_EDIT_VOL_MUS = 306,
+    ID_EDIT_VOL_SFX = 307,
     ID_CHK_WINDOWED = 303
 };
 
@@ -53,6 +56,8 @@ static HWND g_hRadioTrSteam = nullptr;
 static HWND g_hEditName = nullptr;
 static HWND g_hEditIP = nullptr;
 static HWND g_hEditRoom = nullptr;
+static HWND g_hEditVolMus = nullptr;
+static HWND g_hEditVolSfx = nullptr;
 static HWND g_hChkWin = nullptr;
 static HWND g_hStatusUpdate = nullptr;
 static HWND g_hBtnUpdate = nullptr;
@@ -117,6 +122,19 @@ static void SaveSettingsToIni() {
     char roomBuf[64] = {0};
     GetWindowTextA(g_hEditRoom, roomBuf, sizeof(roomBuf));
     if (roomBuf[0]) WritePrivateProfileStringA("Multiplayer", "PurrNetRoom", roomBuf, g_ini);
+
+    char volBuf[16] = {0};
+    GetWindowTextA(g_hEditVolMus, volBuf, sizeof(volBuf));
+    int musVol = atoi(volBuf);
+    if (musVol < 0) musVol = 0; if (musVol > 100) musVol = 100;
+    _snprintf_s(volBuf, sizeof(volBuf), _TRUNCATE, "%d", musVol);
+    WritePrivateProfileStringA("Audio", "MusicVolume", volBuf, g_ini);
+
+    GetWindowTextA(g_hEditVolSfx, volBuf, sizeof(volBuf));
+    int sfxVol = atoi(volBuf);
+    if (sfxVol < 0) sfxVol = 0; if (sfxVol > 100) sfxVol = 100;
+    _snprintf_s(volBuf, sizeof(volBuf), _TRUNCATE, "%d", sfxVol);
+    WritePrivateProfileStringA("Audio", "SoundVolume", volBuf, g_ini);
 
     bool winMode = (SendMessageA(g_hChkWin, BM_GETCHECK, 0, 0) == BST_CHECKED);
     WritePrivateProfileStringA("Display", "Windowed", winMode ? "1" : "0", g_ini);
@@ -278,24 +296,36 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                                           134, 251, 318, 24, hwnd, (HMENU)ID_EDIT_ROOM, nullptr, nullptr);
             SendMessageA(g_hEditRoom, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
+            mkLabel(g_isFrench ? "Musique (%) :" : "Music (%):", 28, 286, 92, 22, g_fontNormal);
+            g_hEditVolMus = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "85",
+                                            WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER,
+                                            124, 283, 56, 24, hwnd, (HMENU)ID_EDIT_VOL_MUS, nullptr, nullptr);
+            SendMessageA(g_hEditVolMus, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+
+            mkLabel(g_isFrench ? "Sons (%) :" : "SFX (%):", 210, 286, 76, 22, g_fontNormal);
+            g_hEditVolSfx = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "85",
+                                            WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_CENTER,
+                                            290, 283, 56, 24, hwnd, (HMENU)ID_EDIT_VOL_SFX, nullptr, nullptr);
+            SendMessageA(g_hEditVolSfx, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+
             g_hChkWin = CreateWindowA("BUTTON",
                                       g_isFrench
                                           ? "Mode fenetre (sinon plein ecran 1080p sans bordure)"
                                           : "Windowed mode (otherwise borderless 1080p fullscreen)",
                                       WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                      28, 284, 420, 22, hwnd, (HMENU)ID_CHK_WINDOWED, nullptr, nullptr);
+                                      28, 314, 420, 22, hwnd, (HMENU)ID_CHK_WINDOWED, nullptr, nullptr);
             SendMessageA(g_hChkWin, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
             mkLabel(g_isFrench
-                        ? "En jeu : F5 Heberger | F6 Rejoindre | F8 TP 2eme joueur | F9 HUD | F12 Capture"
-                        : "In-game: F5 Host | F6 Join | F8 TP Player 2 | F9 HUD | F12 Screenshot",
-                    16, 312, 448, 20, g_fontSmall, SS_CENTER);
+                        ? "En jeu : F5 Heberger | F6 Rejoindre | F8 TP | F9 HUD | ² Souris+Clavier"
+                        : "In-game: F5 Host | F6 Join | F8 TP | F9 HUD | ` Mouse+Keyboard",
+                    16, 342, 448, 20, g_fontSmall, SS_CENTER);
 
             // Play button at bottom (natural flow after choosing settings)
             HWND btnPlay = CreateWindowA("BUTTON",
                                          g_isFrench ? "JOUER" : "PLAY",
                                          WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_DEFPUSHBUTTON,
-                                         90, 338, 300, 44, hwnd, (HMENU)ID_BTN_PLAY, nullptr, nullptr);
+                                         90, 368, 300, 44, hwnd, (HMENU)ID_BTN_PLAY, nullptr, nullptr);
             SendMessageA(btnPlay, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
             // Load current settings from DroidWorksHD.ini
@@ -311,6 +341,15 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                                      name, sizeof(name), g_ini);
             GetPrivateProfileStringA("Multiplayer", "HostIP", "auto", ip, sizeof(ip), g_ini);
             int windowed = GetPrivateProfileIntA("Display", "Windowed", 0, g_ini);
+            int musVol = GetPrivateProfileIntA("Audio", "MusicVolume", 85, g_ini);
+            int sfxVol = GetPrivateProfileIntA("Audio", "SoundVolume", 85, g_ini);
+            if (musVol < 0) musVol = 0; if (musVol > 100) musVol = 100;
+            if (sfxVol < 0) sfxVol = 0; if (sfxVol > 100) sfxVol = 100;
+            char vBuf[16];
+            _snprintf_s(vBuf, sizeof(vBuf), _TRUNCATE, "%d", musVol);
+            SetWindowTextA(g_hEditVolMus, vBuf);
+            _snprintf_s(vBuf, sizeof(vBuf), _TRUNCATE, "%d", sfxVol);
+            SetWindowTextA(g_hEditVolSfx, vBuf);
 
             if (_stricmp(mpMode, "host") == 0) SendMessageA(g_hRadioHost, BM_SETCHECK, BST_CHECKED, 0);
             else if (_stricmp(mpMode, "join") == 0) SendMessageA(g_hRadioJoin, BM_SETCHECK, BST_CHECKED, 0);
@@ -474,7 +513,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     RegisterClassA(&wc);
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rc = { 0, 0, 480, 396 };
+    RECT rc = { 0, 0, 480, 426 };
     AdjustWindowRect(&rc, style, FALSE);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;

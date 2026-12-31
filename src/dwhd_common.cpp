@@ -118,6 +118,11 @@ void DWHD_InitPathsAndConfig(HMODULE hMod) {
     g_cfg.fixSlopes      = GetPrivateProfileIntA("Gameplay", "FixSlopes", 1, iniPath) != 0;
     g_cfg.debugLog       = GetPrivateProfileIntA("Debug", "Log", 1, iniPath) != 0;
     g_cfg.musicVolume    = GetPrivateProfileIntA("Audio", "MusicVolume", 85, iniPath);
+    g_cfg.soundVolume    = GetPrivateProfileIntA("Audio", "SoundVolume", 85, iniPath);
+    if (g_cfg.musicVolume < 0) g_cfg.musicVolume = 0;
+    if (g_cfg.musicVolume > 100) g_cfg.musicVolume = 100;
+    if (g_cfg.soundVolume < 0) g_cfg.soundVolume = 0;
+    if (g_cfg.soundVolume > 100) g_cfg.soundVolume = 100;
     GetPrivateProfileStringA("Gameplay", "Language", "auto", g_cfg.language, sizeof(g_cfg.language), iniPath);
 
     // Multiplayer config

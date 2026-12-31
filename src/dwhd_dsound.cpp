@@ -333,13 +333,6 @@ public:
         if (m_isPrimary) {
             m_volumeDb = lVolume;
             g_masterGain.store(DsDbToGain(lVolume));
-            if (g_gameDir[0]) {
-                char iniPath[MAX_PATH];
-                char valBuf[32];
-                _snprintf_s(iniPath, sizeof(iniPath), _TRUNCATE, "%s\\DroidWorksHD.ini", g_gameDir);
-                _snprintf_s(valBuf, sizeof(valBuf), _TRUNCATE, "%ld", (long)lVolume);
-                WritePrivateProfileStringA("Audio", "SavedSfxMasterDb", valBuf, iniPath);
-            }
         } else {
             EnterCriticalSection(&g_mixCS);
             m_volumeDb = lVolume;
@@ -428,7 +421,8 @@ static DWORD WINAPI MixerThreadProc(LPVOID) {
                 }
                 LeaveCriticalSection(&g_mixCS);
 
-                float master = g_masterGain.load();
+                float cfgGain = std::max(0.0f, std::min(1.0f, (float)g_cfg.soundVolume / 100.0f));
+                float master = g_masterGain.load() * cfgGain;
                 int16_t* dst = pcmBufs[i];
                 for (uint32_t s = 0; s < MIX_FRAMES * MIX_CHANNELS; ++s) {
                     float v = mixAccum[s] * master;
@@ -538,17 +532,9 @@ public:
 
 HRESULT WINAPI Hook_DirectSoundCreate(LPCGUID, LPDIRECTSOUND* ppDS, LPUNKNOWN) {
     if (!ppDS) return DSERR_INVALIDPARAM;
-    if (g_gameDir[0]) {
-        char iniPath[MAX_PATH];
-        _snprintf_s(iniPath, sizeof(iniPath), _TRUNCATE, "%s\\DroidWorksHD.ini", g_gameDir);
-        LONG savedDb = (LONG)GetPrivateProfileIntA("Audio", "SavedSfxMasterDb", 0, iniPath);
-        if (savedDb < -10000) savedDb = -10000;
-        if (savedDb > 0) savedDb = 0;
-        g_masterGain.store(DsDbToGain(savedDb));
-    }
     EnsureMixerStarted();
     *ppDS = new DWDirectSound();
-    DWHD_Log("DirectSoundCreate() -> DWDirectSound (zero-freeze software mixer)");
+    DWHD_Log("DirectSoundCreate() -> DWDirectSound (zero-freeze software mixer, SoundVolume=%d%%)", g_cfg.soundVolume);
     return DS_OK;
 }
 

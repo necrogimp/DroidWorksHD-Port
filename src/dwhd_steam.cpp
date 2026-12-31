@@ -27,6 +27,9 @@ typedef void        (__cdecl *PFN_SteamAPI_RunCallbacks)();
 typedef void        (__cdecl *PFN_SteamAPI_RegisterCallback)(void* pCallback, int iCallback);
 typedef void        (__cdecl *PFN_SteamAPI_UnregisterCallback)(void* pCallback);
 typedef void*       (__cdecl *PFN_SteamInterface)();
+typedef void*       (__cdecl *PFN_CreateInterface)(const char* ver);
+typedef int32_t     (__cdecl *PFN_GetHSteam)();
+typedef void*       (__cdecl *PFN_GetISteamIface)(void* pClient, int32_t hUser, int32_t hPipe, const char* ver);
 
 typedef uint64_t    (__cdecl *PFN_GetSteamID)(void* self);
 typedef const char* (__cdecl *PFN_GetPersonaName)(void* self);
@@ -200,6 +203,41 @@ static bool InitSteamSpacewar() {
     g_pUser       = ResolveInterface(g_hSteamDll, userNames, 4);
     g_pFriends    = ResolveInterface(g_hSteamDll, friendsNames, 3);
     g_pNetworking = ResolveInterface(g_hSteamDll, netNames, 3);
+
+    // Universal fallback via SteamClient() + GetHSteamUser/Pipe (works on ALL steam_api.dll versions 2014-2026!)
+    if (!g_pUser || !g_pFriends || !g_pNetworking) {
+        auto fnGetUser = (PFN_GetHSteam)GetProcAddress(g_hSteamDll, "SteamAPI_GetHSteamUser");
+        auto fnGetPipe = (PFN_GetHSteam)GetProcAddress(g_hSteamDll, "SteamAPI_GetHSteamPipe");
+        auto fnClient  = (PFN_SteamInterface)GetProcAddress(g_hSteamDll, "SteamClient");
+        auto fnCreateI = (PFN_CreateInterface)GetProcAddress(g_hSteamDll, "SteamInternal_CreateInterface");
+
+        void* pClient = fnClient ? fnClient() : nullptr;
+        if (!pClient && fnCreateI) {
+            const char* cliVers[] = { "SteamClient021", "SteamClient020", "SteamClient019", "SteamClient018", "SteamClient017" };
+            for (int i = 0; i < 5 && !pClient; ++i) pClient = fnCreateI(cliVers[i]);
+        }
+
+        if (pClient && fnGetUser && fnGetPipe) {
+            int32_t hUser = fnGetUser();
+            int32_t hPipe = fnGetPipe();
+            auto fnGetIUser    = (PFN_GetISteamIface)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamClient_GetISteamUser");
+            auto fnGetIFriends = (PFN_GetISteamIface)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamClient_GetISteamFriends");
+            auto fnGetINet     = (PFN_GetISteamIface)GetProcAddress(g_hSteamDll, "SteamAPI_ISteamClient_GetISteamNetworking");
+
+            if (!g_pUser && fnGetIUser) {
+                const char* vers[] = { "SteamUser023", "SteamUser021", "SteamUser020", "SteamUser019", "SteamUser018", "SteamUser017" };
+                for (int i = 0; i < 6 && !g_pUser; ++i) g_pUser = fnGetIUser(pClient, hUser, hPipe, vers[i]);
+            }
+            if (!g_pFriends && fnGetIFriends) {
+                const char* vers[] = { "SteamFriends017", "SteamFriends016", "SteamFriends015", "SteamFriends014" };
+                for (int i = 0; i < 4 && !g_pFriends; ++i) g_pFriends = fnGetIFriends(pClient, hUser, hPipe, vers[i]);
+            }
+            if (!g_pNetworking && fnGetINet) {
+                const char* vers[] = { "SteamNetworking006", "SteamNetworking005" };
+                for (int i = 0; i < 2 && !g_pNetworking; ++i) g_pNetworking = fnGetINet(pClient, hUser, hPipe, vers[i]);
+            }
+        }
+    }
 
     fn_RegisterCallback     = (PFN_SteamAPI_RegisterCallback)GetProcAddress(g_hSteamDll, "SteamAPI_RegisterCallback");
     fn_UnregisterCallback   = (PFN_SteamAPI_UnregisterCallback)GetProcAddress(g_hSteamDll, "SteamAPI_UnregisterCallback");

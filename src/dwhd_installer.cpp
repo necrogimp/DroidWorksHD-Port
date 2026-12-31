@@ -31,7 +31,8 @@ enum ControlId {
     ID_BTN_INSTALL  = 104,
     ID_BTN_LAUNCH   = 105,
     ID_BTN_UPDATE   = 106,
-    ID_BTN_FROM_ISO = 107
+    ID_BTN_FROM_ISO = 107,
+    ID_CHK_FRENCH   = 108
 };
 
 static char g_selfDir[MAX_PATH] = {0};
@@ -47,6 +48,10 @@ static HFONT g_fontBold = nullptr;
 static HFONT g_fontNormal = nullptr;
 static HFONT g_fontSmall = nullptr;
 
+static HWND g_hLblSub = nullptr;
+static HWND g_hLblFolder = nullptr;
+static HWND g_hBtnBrowse = nullptr;
+static HWND g_hChkFrench = nullptr;
 static HWND g_hEditPath = nullptr;
 static HWND g_hDetectStatus = nullptr;
 static HWND g_hChkShortcut = nullptr;
@@ -776,6 +781,33 @@ static void LaunchPatchedGame(HWND hwnd) {
     }
 }
 
+static void RefreshUiLanguage(HWND hwnd) {
+    SetWindowTextA(hwnd, g_uiFrench
+                             ? "Star Wars: DroidWorks HD - Installateur"
+                             : "Star Wars: DroidWorks HD - Installer");
+    char sub[128];
+    _snprintf_s(sub, sizeof(sub), _TRUNCATE,
+                g_uiFrench
+                    ? "Installateur / Patcher v%s  (Auto-detection FR / EN)"
+                    : "Installer / Patcher v%s  (Auto-detect FR / EN)",
+                DWHD_VERSION);
+    if (g_hLblSub) SetWindowTextA(g_hLblSub, sub);
+    if (g_hLblFolder) SetWindowTextA(g_hLblFolder, g_uiFrench ? "Dossier du jeu original :" : "Original game folder:");
+    if (g_hBtnBrowse) SetWindowTextA(g_hBtnBrowse, g_uiFrench ? "Parcourir..." : "Browse...");
+    if (g_hBtnFromIso) SetWindowTextA(g_hBtnFromIso,
+                                      g_uiFrench
+                                          ? "Je n'ai pas encore le jeu (Installer depuis .bin / .iso)..."
+                                          : "I don't have the game yet (Install from .bin / .iso)...");
+    if (g_hChkShortcut) SetWindowTextA(g_hChkShortcut,
+                                       g_uiFrench
+                                           ? "Creer un raccourci sur le Bureau"
+                                           : "Create a Desktop shortcut");
+    if (g_hBtnInstall) SetWindowTextA(g_hBtnInstall, g_uiFrench ? "INSTALLER / PATCHER" : "INSTALL / PATCH");
+    if (g_hBtnLaunch) SetWindowTextA(g_hBtnLaunch, g_uiFrench ? "Lancer le jeu" : "Launch game");
+    if (g_hBtnUpdate) SetWindowTextA(g_hBtnUpdate, g_uiFrench ? "Telecharger" : "Download");
+    RefreshDetectionStatus();
+}
+
 static LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE: {
@@ -800,20 +832,25 @@ static LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                             ? "Installateur / Patcher v%s  (Auto-detection FR / EN)"
                             : "Installer / Patcher v%s  (Auto-detect FR / EN)",
                         DWHD_VERSION);
-            mkLabel(sub, 20, 42, 480, 20, g_fontSmall, SS_CENTER);
+            g_hLblSub = mkLabel(sub, 20, 42, 480, 20, g_fontSmall, SS_CENTER);
 
-            mkLabel(g_uiFrench ? "Dossier du jeu original :" : "Original game folder:",
-                    24, 74, 300, 20, g_fontBold);
+            g_hLblFolder = mkLabel(g_uiFrench ? "Dossier du jeu original :" : "Original game folder:",
+                                   24, 74, 300, 20, g_fontBold);
+
+            g_hChkFrench = CreateWindowA("BUTTON", "Francais",
+                                         WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                                         418, 72, 80, 22, hwnd, (HMENU)ID_CHK_FRENCH, nullptr, nullptr);
+            SendMessageA(g_hChkFrench, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
             g_hEditPath = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", g_installDir,
                                           WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
                                           24, 98, 372, 26, hwnd, (HMENU)ID_EDIT_PATH, nullptr, nullptr);
             SendMessageA(g_hEditPath, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
-            HWND btnBrowse = CreateWindowA("BUTTON", g_uiFrench ? "Parcourir..." : "Browse...",
-                                           WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                                           404, 97, 92, 28, hwnd, (HMENU)ID_BTN_BROWSE, nullptr, nullptr);
-            SendMessageA(btnBrowse, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+            g_hBtnBrowse = CreateWindowA("BUTTON", g_uiFrench ? "Parcourir..." : "Browse...",
+                                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                         404, 97, 92, 28, hwnd, (HMENU)ID_BTN_BROWSE, nullptr, nullptr);
+            SendMessageA(g_hBtnBrowse, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
 
             g_hDetectStatus = mkLabel("", 24, 134, 472, 22, g_fontSmall);
 
@@ -954,6 +991,10 @@ static LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             } else if (id == ID_BTN_BROWSE) {
                 BrowseForFolder(hwnd);
                 return 0;
+            } else if (id == ID_CHK_FRENCH) {
+                g_uiFrench = (SendMessageA(g_hChkFrench, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                RefreshUiLanguage(hwnd);
+                return 0;
             } else if (id == ID_BTN_FROM_ISO) {
                 StartInstallFromImage(hwnd);
                 return 0;
@@ -993,8 +1034,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         if (fn) fn();
     }
 
-    LANGID sysLang = GetUserDefaultUILanguage();
-    g_uiFrench = (PRIMARYLANGID(sysLang) == LANG_FRENCH);
+    // English by default; user can toggle French live via the "Francais" checkbox
+    g_uiFrench = false;
 
     GetModuleFileNameA(nullptr, g_selfDir, MAX_PATH);
     char* slash = strrchr(g_selfDir, '\\');

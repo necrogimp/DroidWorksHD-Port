@@ -274,6 +274,7 @@ static volatile LONG g_mouseLmbDown = 0;
 static volatile LONG g_mouseRmbDown = 0;
 static bool          g_rawInputRegistered = false;
 static HWND          g_mouseLookHwnd = nullptr;
+static volatile bool g_diNeedReleaseMove = false;
 
 static bool GetWindowScreenCenter(HWND hwnd, POINT& outCenter, RECT& outScreenRect) {
     if (!hwnd || !IsWindow(hwnd)) return false;
@@ -301,6 +302,7 @@ void Controls_DisableMouseLook() {
         InterlockedExchange(&g_mouseDeltaY, 0);
         InterlockedExchange(&g_mouseLmbDown, 0);
         InterlockedExchange(&g_mouseRmbDown, 0);
+        g_diNeedReleaseMove = true;
         // Restore the game's 2D cursor to screen center so it is immediately usable in menus
         POINT center = {};
         RECT scrRc = {};
@@ -456,17 +458,36 @@ static void Controls_OnGameTick() {
 
 // =========================================================================
 // DirectInput Keyboard Remap Hook (active ONLY while '²' Mouselook is ON)
+// Hooks BOTH GetDeviceState (slot 9) AND GetDeviceData (slot 10, buffered)!
 // Maps Z/W (DIK_W 0x11) -> Forward (DIK_UP 0xC8),
 //      S   (DIK_S 0x1F) -> Backward (DIK_DOWN 0xD0),
-//      Left Mouse Click -> Arm Action (DIK_S 0x1F)
+//      Left Mouse Click -> Arm Action (DIK_S 0x1F),
+//      Right Mouse Click -> Special Head Function (DIK_H 0x23)
 // =========================================================================
+struct DW_DIDEVICEOBJECTDATA {
+    DWORD dwOfs;
+    DWORD dwData;
+    DWORD dwTimeStamp;
+    DWORD dwSequence;
+};
+
+static const GUID kGUID_SysKeyboard = {
+    0x6F1D2B61, 0xD5A0, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 }
+};
+
 typedef HRESULT (WINAPI *PFN_DirectInputCreateA)(HINSTANCE, DWORD, void**, void*);
 typedef HRESULT (STDMETHODCALLTYPE *PFN_DICreateDevice)(void* self, const GUID* rguid, void** ppDev, void* pUnk);
 typedef HRESULT (STDMETHODCALLTYPE *PFN_DIGetDeviceState)(void* self, DWORD cbData, LPVOID lpvData);
+typedef HRESULT (STDMETHODCALLTYPE *PFN_DIGetDeviceData)(void* self, DWORD cbObjectData, LPVOID rgdod, LPDWORD pdwInOut, DWORD dwFlags);
 
 static PFN_DirectInputCreateA g_origDirectInputCreateA = nullptr;
 static PFN_DICreateDevice     g_origDICreateDevice     = nullptr;
 static PFN_DIGetDeviceState   g_origDIGetDeviceState   = nullptr;
+static PFN_DIGetDeviceData    g_origDIGetDeviceData    = nullptr;
+static void*                  g_diKeyboardDev          = nullptr;
+static bool                   g_diSentLmb              = false;
+static bool                   g_diSentRmb              = false;
+static DWORD                  g_diSynthSeq             = 0x7F000000u;
 
 static bool PatchVtableSlot(void* comObj, int slotIdx, void* newFn, void** outOrig) {
     if (!comObj) return false;
@@ -500,10 +521,89 @@ static HRESULT STDMETHODCALLTYPE Hook_DIGetDeviceState(void* self, DWORD cbData,
     return hr;
 }
 
+static HRESULT STDMETHODCALLTYPE Hook_DIGetDeviceData(void* self, DWORD cbObjectData, LPVOID rgdod, LPDWORD pdwInOut, DWORD dwFlags) {
+    DWORD maxOut = pdwInOut ? *pdwInOut : 0;
+    HRESULT hr = g_origDIGetDeviceData ? g_origDIGetDeviceData(self, cbObjectData, rgdod, pdwInOut, dwFlags) : E_FAIL;
+    if (SUCCEEDED(hr) && self == g_diKeyboardDev && rgdod && pdwInOut && cbObjectData >= sizeof(DW_DIDEVICEOBJECTDATA)) {
+        static bool s_loggedData = false;
+        if (!s_loggedData) {
+            s_loggedData = true;
+            DWHD_Log("DirectInput: Keyboard GetDeviceData active (cb=%u)", (unsigned)cbObjectData);
+        }
+        uint8_t* base = (uint8_t*)rgdod;
+        DWORD count = *pdwInOut;
+        bool isPeek = (dwFlags & 0x00000001u) != 0; // DIGDD_PEEK
+
+        if (g_mouseLookActive) {
+            for (DWORD i = 0; i < count; ++i) {
+                DW_DIDEVICEOBJECTDATA* ev = (DW_DIDEVICEOBJECTDATA*)(base + i * cbObjectData);
+                if (ev->dwOfs == 0x11) {
+                    ev->dwOfs = 0xC8; // DIK_W ('Z' AZERTY / 'W' QWERTY) -> DIK_UP (Forward)
+                } else if (ev->dwOfs == 0x1F) {
+                    ev->dwOfs = 0xD0; // DIK_S ('S') -> DIK_DOWN (Backward)
+                }
+            }
+        }
+
+        if (!isPeek) {
+            DWORD nowMs = GetTickCount();
+            bool wantLmb = (g_mouseLookActive && g_mouseLmbDown != 0);
+            if (wantLmb != g_diSentLmb && count < maxOut) {
+                DW_DIDEVICEOBJECTDATA* ev = (DW_DIDEVICEOBJECTDATA*)(base + count * cbObjectData);
+                memset(ev, 0, cbObjectData);
+                ev->dwOfs = 0x1F; // DIK_S (droid arm)
+                ev->dwData = wantLmb ? 0x80u : 0x00u;
+                ev->dwTimeStamp = nowMs;
+                ev->dwSequence = ++g_diSynthSeq;
+                count++;
+                g_diSentLmb = wantLmb;
+            }
+            bool wantRmb = (g_mouseLookActive && g_mouseRmbDown != 0);
+            if (wantRmb != g_diSentRmb && count < maxOut) {
+                DW_DIDEVICEOBJECTDATA* ev = (DW_DIDEVICEOBJECTDATA*)(base + count * cbObjectData);
+                memset(ev, 0, cbObjectData);
+                ev->dwOfs = 0x23; // DIK_H (special head function)
+                ev->dwData = wantRmb ? 0x80u : 0x00u;
+                ev->dwTimeStamp = nowMs;
+                ev->dwSequence = ++g_diSynthSeq;
+                count++;
+                g_diSentRmb = wantRmb;
+            }
+            if (!g_mouseLookActive && g_diNeedReleaseMove && count + 2 <= maxOut) {
+                DW_DIDEVICEOBJECTDATA* ev1 = (DW_DIDEVICEOBJECTDATA*)(base + count * cbObjectData);
+                memset(ev1, 0, cbObjectData);
+                ev1->dwOfs = 0xC8; // DIK_UP up
+                ev1->dwData = 0x00u;
+                ev1->dwTimeStamp = nowMs;
+                ev1->dwSequence = ++g_diSynthSeq;
+                count++;
+
+                DW_DIDEVICEOBJECTDATA* ev2 = (DW_DIDEVICEOBJECTDATA*)(base + count * cbObjectData);
+                memset(ev2, 0, cbObjectData);
+                ev2->dwOfs = 0xD0; // DIK_DOWN up
+                ev2->dwData = 0x00u;
+                ev2->dwTimeStamp = nowMs;
+                ev2->dwSequence = ++g_diSynthSeq;
+                count++;
+
+                g_diNeedReleaseMove = false;
+            }
+            *pdwInOut = count;
+        }
+    }
+    return hr;
+}
+
 static HRESULT STDMETHODCALLTYPE Hook_DICreateDevice(void* self, const GUID* rguid, void** ppDev, void* pUnk) {
     HRESULT hr = g_origDICreateDevice ? g_origDICreateDevice(self, rguid, ppDev, pUnk) : E_FAIL;
     if (SUCCEEDED(hr) && ppDev && *ppDev) {
-        PatchVtableSlot(*ppDev, 9, (void*)&Hook_DIGetDeviceState, (void**)&g_origDIGetDeviceState);
+        bool isKbd = (rguid && memcmp(rguid, &kGUID_SysKeyboard, sizeof(GUID)) == 0);
+        if (isKbd) {
+            g_diKeyboardDev = *ppDev;
+            DWHD_Log("DirectInput: Hooked Keyboard device %p (GetDeviceState + GetDeviceData)", *ppDev);
+        }
+        PatchVtableSlot(*ppDev, 9,  (void*)&Hook_DIGetDeviceState, (void**)&g_origDIGetDeviceState);
+        PatchVtableSlot(*ppDev, 10, (void*)&Hook_DIGetDeviceData,  (void**)&g_origDIGetDeviceData);
     }
     return hr;
 }

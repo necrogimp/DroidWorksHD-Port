@@ -719,19 +719,27 @@ static void StartInstallFromImage(HWND hwnd) {
     char imgPath[MAX_PATH] = {};
     if (!PickImageFile(hwnd, imgPath, sizeof(imgPath))) return;
 
-    const char* defaultRoot = (GetFileAttributesA("D:\\Games") != INVALID_FILE_ATTRIBUTES)
-                                  ? "D:\\Games"
-                                  : "C:\\";
+    const char* defaultRoot = "C:\\Program Files (x86)";
+    if (GetFileAttributesA("C:\\Program Files (x86)\\Lucas Learning\\Star Wars DroidWorks") != INVALID_FILE_ATTRIBUTES) {
+        defaultRoot = "C:\\Program Files (x86)\\Lucas Learning\\Star Wars DroidWorks";
+    } else if (GetFileAttributesA("C:\\Program Files (x86)\\Lucas Learning") != INVALID_FILE_ATTRIBUTES) {
+        defaultRoot = "C:\\Program Files (x86)\\Lucas Learning";
+    } else if (GetFileAttributesA("C:\\Program Files (x86)") == INVALID_FILE_ATTRIBUTES) {
+        defaultRoot = "C:\\Program Files";
+    }
+
     char chosenDir[MAX_PATH] = {};
     if (!PickDestFolder(hwnd, defaultRoot, chosenDir, sizeof(chosenDir))) return;
 
-    // If user picked a generic parent folder (e.g. D:\Games or C:\), create "Star Wars DroidWorks" inside it
     size_t len = strlen(chosenDir);
     while (len > 3 && (chosenDir[len - 1] == '\\' || chosenDir[len - 1] == '/')) chosenDir[--len] = 0;
 
     char finalDir[MAX_PATH];
-    if (strstr(chosenDir, "DroidWorks") == nullptr && strstr(chosenDir, "droidworks") == nullptr &&
-        strstr(chosenDir, "Droid Works") == nullptr) {
+    if (_stricmp(chosenDir, "C:\\Program Files (x86)") == 0 ||
+        _stricmp(chosenDir, "C:\\Program Files") == 0) {
+        _snprintf_s(finalDir, sizeof(finalDir), _TRUNCATE, "%s\\Lucas Learning\\Star Wars DroidWorks", chosenDir);
+    } else if (strstr(chosenDir, "DroidWorks") == nullptr && strstr(chosenDir, "droidworks") == nullptr &&
+               strstr(chosenDir, "Droid Works") == nullptr) {
         if (len > 0 && chosenDir[len - 1] == '\\') {
             _snprintf_s(finalDir, sizeof(finalDir), _TRUNCATE, "%sStar Wars DroidWorks", chosenDir);
         } else {

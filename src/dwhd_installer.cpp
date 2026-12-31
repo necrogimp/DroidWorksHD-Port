@@ -515,6 +515,39 @@ static void DoInstall(HWND hwnd) {
     }
     CopyFileA(launcherExe, origLaunch, FALSE);
 
+    // Ensure Player\ folder and DroidWorksHD.ini are writable by standard users
+    // (prevents UAC VirtualStore split when installed in Program Files (x86)!)
+    char playerDir[MAX_PATH];
+    _snprintf_s(playerDir, sizeof(playerDir), _TRUNCATE, "%s\\Player", g_installDir);
+    CreateDirectoryA(playerDir, nullptr);
+    auto grantUsersWrite = [](const char* targetPath) {
+        char cmd[MAX_PATH * 2];
+        _snprintf_s(cmd, sizeof(cmd), _TRUNCATE,
+                    "icacls \"%s\" /grant *S-1-5-32-545:(OI)(CI)M /Q", targetPath);
+        STARTUPINFOA si = {}; si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
+        PROCESS_INFORMATION pi = {};
+        if (CreateProcessA(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 3000);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    };
+    grantUsersWrite(playerDir);
+    char iniAclPath[MAX_PATH];
+    _snprintf_s(iniAclPath, sizeof(iniAclPath), _TRUNCATE, "%s\\DroidWorksHD.ini", g_installDir);
+    {
+        char cmd[MAX_PATH * 2];
+        _snprintf_s(cmd, sizeof(cmd), _TRUNCATE,
+                    "icacls \"%s\" /grant *S-1-5-32-545:M /Q", iniAclPath);
+        STARTUPINFOA si = {}; si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
+        PROCESS_INFORMATION pi = {};
+        if (CreateProcessA(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 3000);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+
     // Resolve real game EXE for the authentic Star Wars: DroidWorks icon
     char iconExe[MAX_PATH];
     _snprintf_s(iconExe, sizeof(iconExe), _TRUNCATE, "%s\\DroidWorks.exe", g_installDir);

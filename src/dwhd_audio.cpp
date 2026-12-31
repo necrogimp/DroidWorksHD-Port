@@ -258,6 +258,16 @@ void AudioInit() {
     if (g_audioCSInit) return;
     InitializeCriticalSection(&g_audioCS);
     g_audioCSInit = true;
+    // Restore last saved CD-Audio volume slider from DroidWorksHD.ini
+    if (g_gameDir[0]) {
+        char iniPath[MAX_PATH];
+        char valBuf[32] = {};
+        _snprintf_s(iniPath, sizeof(iniPath), _TRUNCATE, "%s\\DroidWorksHD.ini", g_gameDir);
+        if (GetPrivateProfileStringA("Audio", "SavedAuxVolume", "", valBuf, sizeof(valBuf), iniPath) > 0) {
+            unsigned long saved = strtoul(valBuf, nullptr, 10);
+            g_auxVol.store((DWORD)saved);
+        }
+    }
 }
 
 static void EnsureAudioThreadStarted() {
@@ -398,7 +408,15 @@ MMRESULT WINAPI Hook_auxGetVolume(UINT uDeviceID, LPDWORD pdwVolume) {
 }
 
 MMRESULT WINAPI Hook_auxSetVolume(UINT uDeviceID, DWORD dwVolume) {
+    (void)uDeviceID;
     g_auxVol.store(dwVolume);
+    if (g_gameDir[0]) {
+        char iniPath[MAX_PATH];
+        char valBuf[32];
+        _snprintf_s(iniPath, sizeof(iniPath), _TRUNCATE, "%s\\DroidWorksHD.ini", g_gameDir);
+        _snprintf_s(valBuf, sizeof(valBuf), _TRUNCATE, "%lu", (unsigned long)dwVolume);
+        WritePrivateProfileStringA("Audio", "SavedAuxVolume", valBuf, iniPath);
+    }
     return MMSYSERR_NOERROR;
 }
 

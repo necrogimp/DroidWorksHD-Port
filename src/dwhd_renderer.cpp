@@ -432,9 +432,23 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             lParam = RemapMouseLParam(hwnd, lParam);
             break;
 
-        case WM_LBUTTONDBLCLK:
         case WM_RBUTTONDOWN:
+            if (Controls_IsMouseLookActive()) {
+                Controls_SetMouseRightButton(true);
+                return 0;
+            }
+            lParam = RemapMouseLParam(hwnd, lParam);
+            break;
+
         case WM_RBUTTONUP:
+            if (Controls_IsMouseLookActive()) {
+                Controls_SetMouseRightButton(false);
+                return 0;
+            }
+            lParam = RemapMouseLParam(hwnd, lParam);
+            break;
+
+        case WM_LBUTTONDBLCLK:
         case WM_RBUTTONDBLCLK:
         case WM_MBUTTONDOWN:
         case WM_MBUTTONUP:

@@ -271,6 +271,7 @@ static volatile LONG g_mouseLookActive = 0;
 static volatile LONG g_mouseDeltaX = 0;
 static volatile LONG g_mouseDeltaY = 0;
 static volatile LONG g_mouseLmbDown = 0;
+static volatile LONG g_mouseRmbDown = 0;
 static bool          g_rawInputRegistered = false;
 static HWND          g_mouseLookHwnd = nullptr;
 
@@ -297,6 +298,7 @@ void Controls_DisableMouseLook() {
         InterlockedExchange(&g_mouseDeltaX, 0);
         InterlockedExchange(&g_mouseDeltaY, 0);
         InterlockedExchange(&g_mouseLmbDown, 0);
+        InterlockedExchange(&g_mouseRmbDown, 0);
         g_mouseLookHwnd = nullptr;
         MP_ShowToast("Mode Souris + Clavier DESACTIVE");
     }
@@ -331,10 +333,11 @@ void Controls_ToggleMouseLook(HWND hwnd) {
         InterlockedExchange(&g_mouseDeltaX, 0);
         InterlockedExchange(&g_mouseDeltaY, 0);
         InterlockedExchange(&g_mouseLmbDown, 0);
+        InterlockedExchange(&g_mouseRmbDown, 0);
         InterlockedExchange(&g_mouseLookActive, 1);
         ClipCursor(&scrRc);
         SetCursorPos(center.x, center.y);
-        MP_ShowToast("Mode Souris + Clavier ACTIVE (Z/S bouger, Clic=Bras, ² quitter)");
+        MP_ShowToast("Mode Souris+Clavier ACTIVE (Z/S, ClicG=Bras, ClicD=Special, ² quitter)");
     }
 }
 
@@ -344,6 +347,10 @@ bool Controls_IsMouseLookActive() {
 
 void Controls_SetMouseLeftButton(bool down) {
     InterlockedExchange(&g_mouseLmbDown, down ? 1 : 0);
+}
+
+void Controls_SetMouseRightButton(bool down) {
+    InterlockedExchange(&g_mouseRmbDown, down ? 1 : 0);
 }
 
 void Controls_OnRawInput(LPARAM lParam) {
@@ -471,11 +478,13 @@ static HRESULT STDMETHODCALLTYPE Hook_DIGetDeviceState(void* self, DWORD cbData,
         bool zDown   = (keys[0x11] & 0x80) != 0; // DIK_W ('Z' on AZERTY, 'W' on QWERTY)
         bool sDown   = (keys[0x1F] & 0x80) != 0; // DIK_S ('S')
         bool lmbDown = (g_mouseLmbDown != 0);
+        bool rmbDown = (g_mouseRmbDown != 0);
 
         if (zDown) keys[0xC8] |= 0x80;           // DIK_UP (Forward)
         if (sDown) keys[0xD0] |= 0x80;           // DIK_DOWN (Backward)
         keys[0x11] = 0;                          // Suppress raw W/Z action
         keys[0x1F] = lmbDown ? 0x80 : 0x00;      // Left Click triggers S (droid arm)!
+        if (rmbDown) keys[0x23] |= 0x80;         // Right Click triggers H (special head function)!
     }
     return hr;
 }

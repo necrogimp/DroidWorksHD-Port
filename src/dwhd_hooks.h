@@ -116,4 +116,5 @@ namespace DWHD {
     void Controls_OnMouseMove(HWND hwnd);
     void Controls_OnRawInput(LPARAM lParam);
     void Controls_SetMouseLeftButton(bool down);
+    void Controls_SetMouseRightButton(bool down);
 }

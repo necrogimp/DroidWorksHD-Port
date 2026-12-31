@@ -658,9 +658,16 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         } else {
             memset(ThingSithPuppet(g_remoteThing), 0, 0x24);
         }
+        if (ThingSithPuppet(g_remoteThing)) {
+            // Match sithPuppet_New: otherTrack (+0x14) = -1, currentTrack (+0x1C) = -1
+            *(int32_t*)(ThingSithPuppet(g_remoteThing) + 0x14) = -1;
+            *(int32_t*)(ThingSithPuppet(g_remoteThing) + 0x1C) = -1;
+        }
         if (!ThingRdPuppet(g_remoteThing)) {
             ((void(__cdecl*)(void*))g_addr.fnRdPuppetNew)(g_remoteThing + 0xC4);
         }
+        // Force immediate replay of current stand/walk animation so the droid NEVER stays in T-pose!
+        g_remoteAppliedAnimSeq = (uint16_t)(g_remoteAnimSeq - 1);
 
         g_remoteDroidAppliedHash = g_remoteDroidHash;
         DWHD_Log("MP: Applied 2eme joueur's REAL custom 3D droid! (hash=0x%08X, %u bytes, hnodes=%d)",
@@ -938,11 +945,18 @@ static void UpdateRemoteDroidTransform(uint8_t* world, float dt) {
         ((void(__cdecl*)(void*, const RdVec3*, const RdMat34*))FN_THING_SET_POS_AND_ROT)(g_remoteThing, &pos, &rot);
 
         // Co-op v2: replay remote droid's puppet animations (walking legs, spinning wheels, tools!)
-        if (g_remoteAnimSeq != g_remoteAppliedAnimSeq && g_remoteAnimSub < 24) {
+        if (g_remoteAnimSeq != g_remoteAppliedAnimSeq && g_remoteAnimSub < 44) {
             g_remoteAppliedAnimSeq = g_remoteAnimSeq;
             if (ThingAnimClass(g_remoteThing) && ThingRdPuppet(g_remoteThing) && ThingSithPuppet(g_remoteThing)) {
-                *(int32_t*)(ThingSithPuppet(g_remoteThing) + 0x08) = (int32_t)g_remoteAnimMajor;
-                CallOrig_PuppetPlayMode(g_remoteThing, (int)g_remoteAnimSub, 0);
+                uint8_t* rPup = ThingSithPuppet(g_remoteThing);
+                *(int32_t*)(rPup + 0x08) = (int32_t)g_remoteAnimMajor;
+                *(int32_t*)(rPup + 0x0C) = (int32_t)g_remoteAnimSub;
+                int trk = CallOrig_PuppetPlayMode(g_remoteThing, (int)g_remoteAnimSub, 0);
+                // Track locomotion loops in currentTrack (+0x1C) so transitioning WALK -> STAND
+                // cleanly removes the previous looping track!
+                if (trk >= 0 && g_remoteAnimSub != 9 && g_remoteAnimSub != 10) {
+                    *(int32_t*)(rPup + 0x1C) = trk;
+                }
             }
         }
     } __except(EXCEPTION_EXECUTE_HANDLER) {
@@ -1329,7 +1343,7 @@ bool MP_ConsumeSuppressedRemoteUnfreeze() {
 void MP_OnLocalPuppetPlayMode(void* thing, int subMode) {
 #ifndef DWHD_MP_HEADLESS_TEST
     if (g_mode == MPMode::Off || !g_localInMission || !thing || thing != g_trackedLocalPlayer) return;
-    if (subMode < 0 || subMode >= 24) return;
+    if (subMode < 0 || subMode >= 44) return;
     __try {
         uint8_t* t = (uint8_t*)thing;
         uint8_t major = 0;
@@ -1739,7 +1753,7 @@ static void HandleIncomingPacket(const uint8_t* buf, int n, int transportKind, u
             if (n >= (int)sizeof(MPPuppetAnimPacket)) {
                 const MPPuppetAnimPacket* pa = (const MPPuppetAnimPacket*)buf;
                 g_lastRxMs = now;
-                if (pa->levelHash == g_localLevelHash && pa->subMode < 24) {
+                if (pa->levelHash == g_localLevelHash && pa->subMode < 44) {
                     g_remoteAnimMajor = pa->majorMode;
                     g_remoteAnimSub = pa->subMode;
                     g_remoteAnimSeq = pa->animSeq;
@@ -1946,6 +1960,29 @@ void MP_OnGameTick() {
                 }
             } __except(EXCEPTION_EXECUTE_HANDLER) {
                 g_localInMission = false;
+            }
+        }
+    }
+
+    // Poll live locomotion animation (STAND/WALK/RUN/WALKBACK/TURN) from localPlayer->puppet->currentAnimation (+0x0C),
+    // since sithPuppet_UpdateThingMove updates it directly without calling sithPuppet_PlayMode!
+    if (g_localInMission && localPlayer) {
+        DWORD nowTick = GetTickCount();
+        if (!g_localActionHoldUntilMs || (int32_t)(g_localActionHoldUntilMs - nowTick) <= 0) {
+            __try {
+                uint8_t* lPup = ThingSithPuppet(localPlayer);
+                if (lPup) {
+                    int32_t major   = *(int32_t*)(lPup + 0x08);
+                    int32_t curAnim = *(int32_t*)(lPup + 0x0C);
+                    if (major >= 0 && major < 16 && curAnim >= 0 && curAnim < 44) {
+                        if ((uint8_t)major != g_localAnimMajor || (uint8_t)curAnim != g_localAnimSub) {
+                            g_localAnimMajor = (uint8_t)major;
+                            g_localAnimSub   = (uint8_t)curAnim;
+                            g_localAnimSeq++;
+                        }
+                    }
+                }
+            } __except(EXCEPTION_EXECUTE_HANDLER) {
             }
         }
     }

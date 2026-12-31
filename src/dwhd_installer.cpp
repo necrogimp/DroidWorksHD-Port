@@ -181,7 +181,7 @@ static bool FindSourceFile(const char* fileName, char* outPath, size_t outSize) 
     return false;
 }
 
-static bool CreateShortcutAt(const char* lnkPath, const char* targetExe, const char* workDir) {
+static bool CreateShortcutAt(const char* lnkPath, const char* targetExe, const char* workDir, const char* iconExe) {
     IShellLinkA* psl = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
                                   IID_IShellLinkA, (LPVOID*)&psl);
@@ -190,6 +190,9 @@ static bool CreateShortcutAt(const char* lnkPath, const char* targetExe, const c
     psl->SetPath(targetExe);
     psl->SetWorkingDirectory(workDir);
     psl->SetDescription("Star Wars: DroidWorks HD");
+    if (iconExe && FileExists(iconExe)) {
+        psl->SetIconLocation(iconExe, 0);
+    }
 
     IPersistFile* ppf = nullptr;
     bool ok = false;
@@ -203,25 +206,34 @@ static bool CreateShortcutAt(const char* lnkPath, const char* targetExe, const c
     return ok;
 }
 
-static bool CreateDesktopShortcut(const char* targetExe, const char* workDir) {
+static bool CreateDesktopShortcut(const char* targetExe, const char* workDir, const char* iconExe) {
     char desktop[MAX_PATH] = {0};
     if (FAILED(SHGetFolderPathA(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktop))) return false;
 
     char lnkPath[MAX_PATH];
     _snprintf_s(lnkPath, sizeof(lnkPath), _TRUNCATE, "%s\\Star Wars DroidWorks HD.lnk", desktop);
-    return CreateShortcutAt(lnkPath, targetExe, workDir);
+    return CreateShortcutAt(lnkPath, targetExe, workDir, iconExe);
 }
 
-static void UpdateStartMenuShortcuts(const char* targetExe, const char* workDir) {
+static void EnsureStartMenuShortcut(const char* targetExe, const char* workDir, const char* iconExe) {
     const int csidls[2] = { CSIDL_COMMON_PROGRAMS, CSIDL_PROGRAMS };
+    bool created = false;
     for (int i = 0; i < 2; ++i) {
         char base[MAX_PATH] = {0};
         if (FAILED(SHGetFolderPathA(nullptr, csidls[i], nullptr, 0, base))) continue;
-        char lnkPath[MAX_PATH];
-        _snprintf_s(lnkPath, sizeof(lnkPath), _TRUNCATE,
-                    "%s\\Lucas Learning\\Star Wars DroidWorks\\Star Wars DroidWorks.lnk", base);
-        if (FileExists(lnkPath)) {
-            CreateShortcutAt(lnkPath, targetExe, workDir);
+
+        char dir1[MAX_PATH], dir2[MAX_PATH], lnkPath[MAX_PATH];
+        _snprintf_s(dir1, sizeof(dir1), _TRUNCATE, "%s\\Lucas Learning", base);
+        _snprintf_s(dir2, sizeof(dir2), _TRUNCATE, "%s\\Lucas Learning\\Star Wars DroidWorks", base);
+        _snprintf_s(lnkPath, sizeof(lnkPath), _TRUNCATE, "%s\\Star Wars DroidWorks.lnk", dir2);
+
+        // If an old shortcut already exists here, always update it; otherwise create in All Users first, else Current User
+        if (FileExists(lnkPath) || !created) {
+            CreateDirectoryA(dir1, nullptr);
+            CreateDirectoryA(dir2, nullptr);
+            if (CreateShortcutAt(lnkPath, targetExe, workDir, iconExe)) {
+                created = true;
+            }
         }
     }
 }
@@ -503,11 +515,18 @@ static void DoInstall(HWND hwnd) {
     }
     CopyFileA(launcherExe, origLaunch, FALSE);
 
-    // Also update existing Windows Start Menu shortcut if present
-    UpdateStartMenuShortcuts(launcherExe, g_installDir);
+    // Resolve real game EXE for the authentic Star Wars: DroidWorks icon
+    char iconExe[MAX_PATH];
+    _snprintf_s(iconExe, sizeof(iconExe), _TRUNCATE, "%s\\DroidWorks.exe", g_installDir);
+    if (!FileExists(iconExe)) {
+        _snprintf_s(iconExe, sizeof(iconExe), _TRUNCATE, "%s\\DroidWorks_FR.exe", g_installDir);
+    }
+
+    // Create or update Windows Start Menu shortcut with the real game icon
+    EnsureStartMenuShortcut(launcherExe, g_installDir, iconExe);
 
     if (SendMessageA(g_hChkShortcut, BM_GETCHECK, 0, 0) == BST_CHECKED) {
-        CreateDesktopShortcut(launcherExe, g_installDir);
+        CreateDesktopShortcut(launcherExe, g_installDir, iconExe);
     }
 
     bool hasNoCd = TryAutoCopyNoCdData(g_installDir);

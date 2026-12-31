@@ -12,6 +12,10 @@
 #include "dwhd_version.h"
 #include "dwhd_updater.h"
 #include "dwhd_installer_res.h"
+#include "dwhd_iso.h"
+
+#define WM_DWHD_ISO_PROGRESS (WM_USER + 110)
+#define WM_DWHD_ISO_DONE     (WM_USER + 111)
 
 // =========================================================================
 // DroidWorks HD Installer / Patcher
@@ -26,7 +30,8 @@ enum ControlId {
     ID_CHK_SHORTCUT = 103,
     ID_BTN_INSTALL  = 104,
     ID_BTN_LAUNCH   = 105,
-    ID_BTN_UPDATE   = 106
+    ID_BTN_UPDATE   = 106,
+    ID_BTN_FROM_ISO = 107
 };
 
 static char g_selfDir[MAX_PATH] = {0};
@@ -45,11 +50,13 @@ static HFONT g_fontSmall = nullptr;
 static HWND g_hEditPath = nullptr;
 static HWND g_hDetectStatus = nullptr;
 static HWND g_hChkShortcut = nullptr;
+static HWND g_hBtnFromIso = nullptr;
 static HWND g_hBtnInstall = nullptr;
 static HWND g_hBtnLaunch = nullptr;
 static HWND g_hActionStatus = nullptr;
 static HWND g_hUpdateStatus = nullptr;
 static HWND g_hBtnUpdate = nullptr;
+static bool g_extracting = false;
 
 static bool FileExists(const char* p) {
     DWORD a = GetFileAttributesA(p);
@@ -586,6 +593,172 @@ static void BrowseForFolder(HWND hwnd) {
     }
 }
 
+static bool PickImageFile(HWND hwnd, char* outPath, size_t outSz) {
+    outPath[0] = 0;
+    IFileOpenDialog* pDlg = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&pDlg));
+    if (FAILED(hr) || !pDlg) return false;
+
+    COMDLG_FILTERSPEC filters[2] = {
+        { g_uiFrench ? L"Image CD DroidWorks (*.bin;*.iso;*.cue)" : L"DroidWorks CD Image (*.bin;*.iso;*.cue)", L"*.bin;*.iso;*.cue" },
+        { g_uiFrench ? L"Tous les fichiers (*.*)" : L"All files (*.*)", L"*.*" }
+    };
+    pDlg->SetFileTypes(2, filters);
+    pDlg->SetTitle(g_uiFrench
+                       ? L"Selectionnez le fichier DroidWorks.bin (ou .iso / .cue)"
+                       : L"Select the DroidWorks.bin (or .iso / .cue) file");
+
+    bool picked = false;
+    if (SUCCEEDED(pDlg->Show(hwnd))) {
+        IShellItem* pItem = nullptr;
+        if (SUCCEEDED(pDlg->GetResult(&pItem)) && pItem) {
+            PWSTR pszPath = nullptr;
+            if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszPath)) && pszPath) {
+                WideCharToMultiByte(CP_ACP, 0, pszPath, -1, outPath, (int)outSz, nullptr, nullptr);
+                picked = (outPath[0] != 0);
+                CoTaskMemFree(pszPath);
+            }
+            pItem->Release();
+        }
+    }
+    pDlg->Release();
+    return picked;
+}
+
+static bool PickDestFolder(HWND hwnd, const char* initialDir, char* outPath, size_t outSz) {
+    outPath[0] = 0;
+    IFileOpenDialog* pDlg = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&pDlg));
+    if (FAILED(hr) || !pDlg) return false;
+
+    DWORD opts = 0;
+    if (SUCCEEDED(pDlg->GetOptions(&opts))) {
+        pDlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+    }
+    pDlg->SetTitle(g_uiFrench
+                       ? L"Choisissez le dossier ou installer Star Wars DroidWorks"
+                       : L"Choose where to install Star Wars DroidWorks");
+
+    if (initialDir && initialDir[0]) {
+        WCHAR wInit[MAX_PATH] = {};
+        MultiByteToWideChar(CP_ACP, 0, initialDir, -1, wInit, MAX_PATH);
+        IShellItem* pInitItem = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(wInit, nullptr, IID_PPV_ARGS(&pInitItem))) && pInitItem) {
+            pDlg->SetFolder(pInitItem);
+            pInitItem->Release();
+        }
+    }
+
+    bool picked = false;
+    if (SUCCEEDED(pDlg->Show(hwnd))) {
+        IShellItem* pItem = nullptr;
+        if (SUCCEEDED(pDlg->GetResult(&pItem)) && pItem) {
+            PWSTR pszPath = nullptr;
+            if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszPath)) && pszPath) {
+                WideCharToMultiByte(CP_ACP, 0, pszPath, -1, outPath, (int)outSz, nullptr, nullptr);
+                picked = (outPath[0] != 0);
+                CoTaskMemFree(pszPath);
+            }
+            pItem->Release();
+        }
+    }
+    pDlg->Release();
+    return picked;
+}
+
+struct IsoExtractJob {
+    HWND hwnd;
+    char imagePath[MAX_PATH];
+    char destDir[MAX_PATH];
+};
+
+struct IsoDoneResult {
+    bool ok;
+    char destDir[MAX_PATH];
+    char errorMsg[256];
+};
+
+static void IsoProgressCallback(const char* statusText, int /*percent*/, void* userData) {
+    HWND hwnd = (HWND)userData;
+    if (!IsWindow(hwnd) || !statusText) return;
+    char* copy = _strdup(statusText);
+    if (copy) PostMessageA(hwnd, WM_DWHD_ISO_PROGRESS, 0, (LPARAM)copy);
+}
+
+static DWORD WINAPI IsoExtractThread(LPVOID param) {
+    IsoExtractJob* job = (IsoExtractJob*)param;
+    IsoDoneResult* res = new IsoDoneResult();
+    ZeroMemory(res, sizeof(*res));
+    strncpy_s(res->destDir, job->destDir, _TRUNCATE);
+
+    res->ok = DWHD::ExtractDroidWorksFromImage(
+        job->imagePath, job->destDir, g_uiFrench,
+        IsoProgressCallback, (void*)job->hwnd,
+        res->errorMsg, sizeof(res->errorMsg));
+
+    HWND hwnd = job->hwnd;
+    delete job;
+    if (IsWindow(hwnd)) {
+        PostMessageA(hwnd, WM_DWHD_ISO_DONE, 0, (LPARAM)res);
+    } else {
+        delete res;
+    }
+    return 0;
+}
+
+static void StartInstallFromImage(HWND hwnd) {
+    if (g_extracting) return;
+
+    char imgPath[MAX_PATH] = {};
+    if (!PickImageFile(hwnd, imgPath, sizeof(imgPath))) return;
+
+    const char* defaultRoot = (GetFileAttributesA("D:\\Games") != INVALID_FILE_ATTRIBUTES)
+                                  ? "D:\\Games"
+                                  : "C:\\";
+    char chosenDir[MAX_PATH] = {};
+    if (!PickDestFolder(hwnd, defaultRoot, chosenDir, sizeof(chosenDir))) return;
+
+    // If user picked a generic parent folder (e.g. D:\Games or C:\), create "Star Wars DroidWorks" inside it
+    size_t len = strlen(chosenDir);
+    while (len > 3 && (chosenDir[len - 1] == '\\' || chosenDir[len - 1] == '/')) chosenDir[--len] = 0;
+
+    char finalDir[MAX_PATH];
+    if (strstr(chosenDir, "DroidWorks") == nullptr && strstr(chosenDir, "droidworks") == nullptr &&
+        strstr(chosenDir, "Droid Works") == nullptr) {
+        if (len > 0 && chosenDir[len - 1] == '\\') {
+            _snprintf_s(finalDir, sizeof(finalDir), _TRUNCATE, "%sStar Wars DroidWorks", chosenDir);
+        } else {
+            _snprintf_s(finalDir, sizeof(finalDir), _TRUNCATE, "%s\\Star Wars DroidWorks", chosenDir);
+        }
+    } else {
+        strncpy_s(finalDir, chosenDir, _TRUNCATE);
+    }
+
+    g_extracting = true;
+    EnableWindow(g_hBtnFromIso, FALSE);
+    EnableWindow(g_hBtnInstall, FALSE);
+    EnableWindow(g_hBtnLaunch, FALSE);
+    SetWindowTextA(g_hActionStatus,
+                   g_uiFrench ? "Installation du jeu depuis l'image CD en cours..."
+                              : "Installing game from CD image...");
+
+    IsoExtractJob* job = new IsoExtractJob();
+    job->hwnd = hwnd;
+    strncpy_s(job->imagePath, imgPath, _TRUNCATE);
+    strncpy_s(job->destDir, finalDir, _TRUNCATE);
+    HANDLE hThread = CreateThread(nullptr, 0, IsoExtractThread, job, 0, nullptr);
+    if (hThread) {
+        CloseHandle(hThread);
+    } else {
+        delete job;
+        g_extracting = false;
+        EnableWindow(g_hBtnFromIso, TRUE);
+        RefreshDetectionStatus();
+    }
+}
+
 static void LaunchPatchedGame(HWND hwnd) {
     char launcherExe[MAX_PATH];
     _snprintf_s(launcherExe, sizeof(launcherExe), _TRUNCATE, "%s\\DroidWorksLauncher.exe", g_installDir);
@@ -644,40 +817,89 @@ static LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
             g_hDetectStatus = mkLabel("", 24, 134, 472, 22, g_fontSmall);
 
+            g_hBtnFromIso = CreateWindowA(
+                "BUTTON",
+                g_uiFrench
+                    ? "Je n'ai pas encore le jeu (Installer depuis .bin / .iso)..."
+                    : "I don't have the game yet (Install from .bin / .iso)...",
+                WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                24, 162, 472, 28, hwnd, (HMENU)ID_BTN_FROM_ISO, nullptr, nullptr);
+            SendMessageA(g_hBtnFromIso, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+
             g_hChkShortcut = CreateWindowA("BUTTON",
                                            g_uiFrench
                                                ? "Creer un raccourci sur le Bureau"
                                                : "Create a Desktop shortcut",
                                            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-                                           24, 162, 320, 22, hwnd, (HMENU)ID_CHK_SHORTCUT, nullptr, nullptr);
+                                           24, 198, 320, 22, hwnd, (HMENU)ID_CHK_SHORTCUT, nullptr, nullptr);
             SendMessageA(g_hChkShortcut, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             SendMessageA(g_hChkShortcut, BM_SETCHECK, BST_CHECKED, 0);
 
             g_hBtnInstall = CreateWindowA("BUTTON",
                                           g_uiFrench ? "INSTALLER / PATCHER" : "INSTALL / PATCH",
                                           WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | BS_DEFPUSHBUTTON,
-                                          24, 198, 250, 40, hwnd, (HMENU)ID_BTN_INSTALL, nullptr, nullptr);
+                                          24, 230, 250, 40, hwnd, (HMENU)ID_BTN_INSTALL, nullptr, nullptr);
             SendMessageA(g_hBtnInstall, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
             g_hBtnLaunch = CreateWindowA("BUTTON",
                                          g_uiFrench ? "Lancer le jeu" : "Launch game",
                                          WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_DISABLED,
-                                         290, 198, 206, 40, hwnd, (HMENU)ID_BTN_LAUNCH, nullptr, nullptr);
+                                         290, 230, 206, 40, hwnd, (HMENU)ID_BTN_LAUNCH, nullptr, nullptr);
             SendMessageA(g_hBtnLaunch, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
 
-            g_hActionStatus = mkLabel("", 24, 248, 472, 22, g_fontSmall);
+            g_hActionStatus = mkLabel("", 24, 280, 472, 22, g_fontSmall);
 
             g_hUpdateStatus = mkLabel(
                 g_uiFrench ? "Verification des mises a jour GitHub..." : "Checking GitHub for updates...",
-                24, 276, 336, 22, g_fontSmall);
+                24, 308, 336, 22, g_fontSmall);
             g_hBtnUpdate = CreateWindowA("BUTTON",
                                          g_uiFrench ? "Telecharger" : "Download",
                                          WS_CHILD | BS_PUSHBUTTON,
-                                         368, 272, 128, 26, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
+                                         368, 304, 128, 26, hwnd, (HMENU)ID_BTN_UPDATE, nullptr, nullptr);
             SendMessageA(g_hBtnUpdate, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
 
             RefreshDetectionStatus();
             DWHD_CheckForUpdatesAsync(hwnd);
+            return 0;
+        }
+        case WM_DWHD_ISO_PROGRESS: {
+            char* txt = (char*)lParam;
+            if (txt) {
+                SetWindowTextA(g_hActionStatus, txt);
+                free(txt);
+            }
+            return 0;
+        }
+        case WM_DWHD_ISO_DONE: {
+            IsoDoneResult* res = (IsoDoneResult*)lParam;
+            g_extracting = false;
+            EnableWindow(g_hBtnFromIso, TRUE);
+            if (res) {
+                if (res->ok) {
+                    SetWindowTextA(g_hEditPath, res->destDir);
+                    RefreshDetectionStatus();
+                    SetWindowTextA(g_hActionStatus,
+                                   g_uiFrench
+                                       ? "Jeu installe depuis l'image CD ! Pret a patcher."
+                                       : "Game installed from CD image! Ready to patch.");
+                    char q[512];
+                    _snprintf_s(q, sizeof(q), _TRUNCATE,
+                                g_uiFrench
+                                    ? "Star Wars: DroidWorks a ete installe avec succes dans :\n%s\n\nVoulez-vous appliquer le patch DroidWorks HD maintenant ?"
+                                    : "Star Wars: DroidWorks was installed successfully to:\n%s\n\nDo you want to apply the DroidWorks HD patch now?",
+                                res->destDir);
+                    if (MessageBoxA(hwnd, q, "DroidWorks HD Installer", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                        DoInstall(hwnd);
+                    }
+                } else {
+                    RefreshDetectionStatus();
+                    SetWindowTextA(g_hActionStatus, res->errorMsg[0] ? res->errorMsg : "Echec de l'extraction.");
+                    MessageBoxA(hwnd,
+                                res->errorMsg[0] ? res->errorMsg : "Extraction failed.",
+                                "DroidWorks HD Installer", MB_OK | MB_ICONERROR);
+                }
+                delete res;
+            }
             return 0;
         }
         case WM_DWHD_UPDATE_RESULT: {
@@ -731,6 +953,9 @@ static LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 return 0;
             } else if (id == ID_BTN_BROWSE) {
                 BrowseForFolder(hwnd);
+                return 0;
+            } else if (id == ID_BTN_FROM_ISO) {
+                StartInstallFromImage(hwnd);
                 return 0;
             } else if (id == ID_BTN_INSTALL) {
                 DoInstall(hwnd);
@@ -786,7 +1011,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
     RegisterClassA(&wc);
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rc = { 0, 0, 520, 312 };
+    RECT rc = { 0, 0, 520, 344 };
     AdjustWindowRect(&rc, style, FALSE);
     int w = rc.right - rc.left;
     int h = rc.bottom - rc.top;

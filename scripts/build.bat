@@ -42,7 +42,7 @@ if errorlevel 1 (
 )
 
 cl /nologo /O2 /MT /EHsc /W3 /D_CRT_SECURE_NO_WARNINGS ^
-   "%SRC%\dwhd_installer.cpp" "%SRC%\dwhd_updater.cpp" ^
+   "%SRC%\dwhd_installer.cpp" "%SRC%\dwhd_updater.cpp" "%SRC%\dwhd_iso.cpp" ^
    "%OUT%\dwhd_installer.res" ^
    /Fe:"%OUT%\DroidWorksHD-Installer.exe" ^
    /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib ole32.lib advapi32.lib winhttp.lib

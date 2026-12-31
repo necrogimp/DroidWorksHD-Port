@@ -3,11 +3,10 @@
 Surcouche moderne via proxy `ddraw.dll` Direct3D 11 pour **Star Wars: DroidWorks** (1998, Lucas Learning, moteur Sith).
 Compatible automatiquement avec les installations originales **Française (`v1.01`, avril 1999)** et **Anglaise (`v1.0`, juillet 1998)** — **aucun fichier du jeu original n'est inclus**.
 
-## Installation (Patcher)
-1. Installez **Star Wars: DroidWorks** de manière classique (version FR ou EN).
-2. Téléchargez la dernière archive `DroidWorksHD-v*.zip` depuis les [Releases GitHub](https://github.com/necrogimp/DroidWorksHD-Port/releases/latest) et extrayez-la.
-3. Lancez `DroidWorksHD-Installer.exe` (en administrateur si le jeu est dans `C:\Program Files (x86)\...`).
-4. L'installateur détecte automatiquement le dossier d'installation et la version (**FR v1.01** ou **EN v1.0**), applique la surcouche (`ddraw.dll`, `DroidWorksLauncher.exe`, `DroidWorksHD.ini` si absent), et crée un raccourci Bureau.
+## Installation (Patcher autonome)
+1. Téléchargez **`DroidWorksHD-Installer.exe`** depuis la dernière [Release GitHub](https://github.com/necrogimp/DroidWorksHD-Port/releases/latest) (un seul exécutable autonome, rien à extraire).
+2. **Si le jeu est déjà installé** : l'installateur détecte automatiquement le dossier et la version (**FR v1.01** ou **EN v1.0**), cliquez sur **INSTALLER / PATCHER**.
+3. **Si le jeu n'est pas encore installé** : cliquez sur **« Je n'ai pas encore le jeu (Installer depuis .bin / .iso)... »**, sélectionnez votre image CD (`DroidWorks.bin`, `.cue` ou `.iso`), choisissez le dossier de destination — l'installateur extrait directement le jeu complet (fichiers, cinématiques `Movie\*.san` et pistes musicales CD-Audio `Music\track02..13.wav`) puis propose de le patcher immédiatement !
 
 ## Fonctionnalités
 - **Rendu Direct3D 11 natif 1920×1080 à 60 FPS** avec anti-aliasing **4× MSAA**, filtrage anisotrope 8× et compositing 3 couches sans artefacts (`dwhd_renderer.cpp`).

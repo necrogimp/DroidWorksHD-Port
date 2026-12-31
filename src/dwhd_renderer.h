@@ -48,6 +48,9 @@ void RequestScreenshot(const char* outPath);
 // Subclass game window for 1080p sizing + exact mouse coordinate remapping
 void SubclassGameWindow(HWND hwnd);
 
+// Park or reposition the game's internal 2D software cursor (in 640x480 coordinates)
+void SetGameCursorPos2D(int gx, int gy);
+
 // Telemetry
 double GetCurrentFPS();
 uint64_t GetFrameCount();

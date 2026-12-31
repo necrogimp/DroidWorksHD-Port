@@ -417,6 +417,7 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             break;
 
         case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:
             if (Controls_IsMouseLookActive()) {
                 Controls_SetMouseLeftButton(true);
                 return 0;
@@ -433,6 +434,7 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             break;
 
         case WM_RBUTTONDOWN:
+        case WM_RBUTTONDBLCLK:
             if (Controls_IsMouseLookActive()) {
                 Controls_SetMouseRightButton(true);
                 return 0;
@@ -448,11 +450,12 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             lParam = RemapMouseLParam(hwnd, lParam);
             break;
 
-        case WM_LBUTTONDBLCLK:
-        case WM_RBUTTONDBLCLK:
         case WM_MBUTTONDOWN:
         case WM_MBUTTONUP:
         case WM_MBUTTONDBLCLK:
+            if (Controls_IsMouseLookActive()) {
+                return 0;
+            }
             lParam = RemapMouseLParam(hwnd, lParam);
             break;
 
@@ -525,6 +528,13 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             return 1;
     }
     return CallWindowProcA(g_origWndProc, hwnd, msg, wParam, lParam);
+}
+
+void SetGameCursorPos2D(int gx, int gy) {
+    if (g_subclassedHwnd && g_origWndProc) {
+        CallWindowProcA(g_origWndProc, g_subclassedHwnd, WM_MOUSEMOVE, 0,
+                        MAKELPARAM((WORD)(short)gx, (WORD)(short)gy));
+    }
 }
 
 void SubclassGameWindow(HWND hwnd) {

@@ -294,12 +294,20 @@ static bool GetWindowScreenCenter(HWND hwnd, POINT& outCenter, RECT& outScreenRe
 
 void Controls_DisableMouseLook() {
     if (InterlockedExchange(&g_mouseLookActive, 0) != 0) {
+        HWND hwnd = g_mouseLookHwnd;
+        g_mouseLookHwnd = nullptr;
         ClipCursor(nullptr);
         InterlockedExchange(&g_mouseDeltaX, 0);
         InterlockedExchange(&g_mouseDeltaY, 0);
         InterlockedExchange(&g_mouseLmbDown, 0);
         InterlockedExchange(&g_mouseRmbDown, 0);
-        g_mouseLookHwnd = nullptr;
+        // Restore the game's 2D cursor to screen center so it is immediately usable in menus
+        POINT center = {};
+        RECT scrRc = {};
+        if (hwnd && GetWindowScreenCenter(hwnd, center, scrRc)) {
+            SetCursorPos(center.x, center.y);
+        }
+        SetGameCursorPos2D(320, 240);
         MP_ShowToast("Mode Souris + Clavier DESACTIVE");
     }
 }
@@ -334,6 +342,9 @@ void Controls_ToggleMouseLook(HWND hwnd) {
         InterlockedExchange(&g_mouseDeltaY, 0);
         InterlockedExchange(&g_mouseLmbDown, 0);
         InterlockedExchange(&g_mouseRmbDown, 0);
+        // Park the game's internal 2D software cursor at bottom-right (639,479) so it is hidden off-screen
+        SetGameCursorPos2D(639, 479);
+        SetCursor(nullptr);
         InterlockedExchange(&g_mouseLookActive, 1);
         ClipCursor(&scrRc);
         SetCursorPos(center.x, center.y);

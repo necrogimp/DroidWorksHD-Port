@@ -117,4 +117,9 @@ namespace DWHD {
     void Controls_OnRawInput(LPARAM lParam);
     void Controls_SetMouseLeftButton(bool down);
     void Controls_SetMouseRightButton(bool down);
+    void Controls_SetMouseMiddleButton(bool down);
+
+    // Bidirectional sync between DroidWorks's in-game Options audio sliders (.plr) and DroidWorksHD.ini
+    void Audio_SyncEngineVolumes();
+    void Audio_FlushProfileSave();
 }

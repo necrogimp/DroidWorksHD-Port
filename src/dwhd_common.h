@@ -21,6 +21,7 @@ struct DWHDConfig {
     bool debugLog = true;
     int musicVolume = 85;       // 0..100
     int soundVolume = 85;       // 0..100
+    bool volumeSavedInIni = false; // true once user or launcher explicitly saved volume
     char language[16] = "auto"; // "auto", "fr", "en" (resolved by executable / Lang\<FR|EN>)
 
     // Co-op Multiplayer settings ([Multiplayer] in DroidWorksHD.ini)
@@ -42,6 +43,7 @@ extern char g_gameDir[MAX_PATH];
 extern char g_langDir[MAX_PATH];     // e.g. D:\Star Wars DroidWorks HD\Lang\FR (or empty if flat install)
 
 void DWHD_InitPathsAndConfig(HMODULE hMod);
+void DWHD_SaveAudioConfig(int musicVol, int soundVol);
 void DWHD_Log(const char* fmt, ...);
 void DWHD_InstallCrashHandler();
 void DWHD_Get2DRect(int& outX, int& outY, int& outW, int& outH);

@@ -74,6 +74,15 @@ struct EngineAddrs {
     uintptr_t fnInvSet;
     uintptr_t fnInvSetAvail;
     uintptr_t fnWidgetDispatch;
+
+    // In-game audio settings & profile persistence (bidirectional Launcher <-> Options sync)
+    uintptr_t dwSettingMusicVol;
+    uintptr_t dwSettingSoundVol;
+    uintptr_t dwSound_pManager;
+    uintptr_t fnUpdateMusicVol;
+    uintptr_t fnSetMenuVol;
+    uintptr_t fnLoadPlr;
+    uintptr_t fnSavePlr;
 };
 
 static constexpr EngineAddrs ADDRS_EN_V10 = {
@@ -96,7 +105,9 @@ static constexpr EngineAddrs ADDRS_EN_V10 = {
     0x00483060, 0x004830D0, 0x004820C0,
     0x00481B00, 0x00481B10, 0x0047FE40, 0x0047FE50, 0x0047D850, 0x0047D860,
     0x0044C270, 0x0044C2E0,
-    0x00451E50, 0x00451E90, 0x00451FE0, 0x00444D00
+    0x00451E50, 0x00451E90, 0x00451FE0, 0x00444D00,
+    0x00527D5C, 0x00527D60, 0x0053D960,
+    0x0045EA00, 0x00445760, 0x00429200, 0x004296D0
 };
 
 static constexpr EngineAddrs ADDRS_FR_V101 = {
@@ -119,7 +130,9 @@ static constexpr EngineAddrs ADDRS_FR_V101 = {
     0x00482E30, 0x00482EA0, 0x00481E90,
     0x004818D0, 0x004818E0, 0x0047FC10, 0x0047FC20, 0x0047D620, 0x0047D630,
     0x0044C060, 0x0044C0D0,
-    0x00451C40, 0x00451C80, 0x00451DD0, 0x00444AE0
+    0x00451C40, 0x00451C80, 0x00451DD0, 0x00444AE0,
+    0x00527D5C, 0x00527D60, 0x0053DA00,
+    0x0045E7D0, 0x00445540, 0x00428F70, 0x00429440
 };
 
 extern EngineAddrs g_addr;

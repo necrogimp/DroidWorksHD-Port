@@ -23,9 +23,8 @@ Automatically supports both **English (`v1.0`, July 1998)** and **French (`v1.01
 ### 2. Install & Patch Automatically with `DroidWorksHD-Installer-vX.Y.Z.exe`
 1. Download the latest **`DroidWorksHD-Installer-vX.Y.Z.exe`** from the [latest GitHub Release](https://github.com/necrogimp/DroidWorksHD-Port/releases/latest) (single standalone executable).
 2. **If the game is not installed yet (recommended on Windows 11 / 10)**:
-   - Unzip the `.zip` downloaded from Internet Archive (containing the `.bin` / `.cue` / `.iso` CD image).
-   - Run **`DroidWorksHD-Installer-vX.Y.Z.exe`** and click **"I don't have the game installed yet (Install from .bin / .iso)..."**.
-   - Select the extracted `.bin`, `.cue`, or `.iso` file and choose the install folder (defaults to `C:\Program Files (x86)\Lucas Learning\Star Wars DroidWorks`).
+   - Run **`DroidWorksHD-Installer-vX.Y.Z.exe`** and click **"I don't have the game yet (Install from .zip / .bin / .iso)..."**.
+   - Select the downloaded **`.zip`** archive directly (or an extracted `.bin`, `.cue`, or `.iso` file) and choose the install folder (defaults to `C:\Program Files (x86)\Lucas Learning\Star Wars DroidWorks`).
    - The installer extracts and installs the entire game + CD music automatically, then offers to apply the HD + Multiplayer patch right away.
 3. **If the game is already installed**: Run **`DroidWorksHD-Installer-vX.Y.Z.exe`** — it auto-detects your installation and language (**EN v1.0** or **FR v1.01**) — and click **INSTALL / PATCH**.
 
@@ -36,8 +35,8 @@ Automatically supports both **English (`v1.0`, July 1998)** and **French (`v1.01
   - **Steam Spacewar (AppID 480, optional)**: Play online via Steam Friends **Invite to Game / Join Game** (disabled by default so Steam is never touched unless you opt in; auto-detects 32-bit `steam_api.dll` if installed).
   - **UDP LAN / Direct IP**: Classic local co-op (`F5` Host / `F6` Join / `F8` Teleport to peer).
   - Syncs droid blueprints, walking & tool-arm animations, doors/elevators, puzzle triggers, and droid-to-droid pushing.
-- **Modern Mouse + Keyboard Look Mode (`²` / `` ` ``)**: Press `` ` `` / `²` in 3D missions for acceleration-free Raw Input mouse camera look, hidden 2D cursor, `W`/`Z` + `S` movement, **Left Click** = Droid Arm, **Right Click** = Special Head Function.
-- **Zero-Freeze Audio + Persistent Volume Controls**: Custom 44.1 kHz stereo DirectSound software mixer (`dwhd_dsound.cpp`) + CD-Audio WAV music streaming (`dwhd_audio.cpp`), with saved Music/SFX volume sliders in the launcher.
+- **Modern Mouse + Keyboard Look Mode (`²` / `` ` ``)**: Press `` ` `` / `²` in 3D missions for acceleration-free Raw Input mouse camera look, hidden 2D cursor, full `WASD` / `ZQSD` movement + strafing, **Left Click** = Droid Arm, **Right Click** = Special Head Function.
+- **Zero-Freeze Audio + Bidirectional Volume Persistence**: Custom 44.1 kHz stereo DirectSound software mixer (`dwhd_dsound.cpp`) with linear resampling + CD-Audio WAV music streaming (`dwhd_audio.cpp`), syncing volume sliders bidirectionally between the Launcher, in-game Options menu, and player `.plr` profiles.
 - **60 FPS Slope Physics Fix (`FixSlopes=1`)**: Fixes the classic high-FPS slope-climbing bug so droids climb ramps properly at 60 FPS.
 - **1-Click Auto-Updater**: The launcher checks GitHub Releases and updates your installation automatically in one click (English UI by default with live French toggle).
 
@@ -61,9 +60,8 @@ Compatible automatiquement avec les versions **Française (`v1.01`, avril 1999)*
 ### 2. Installer & Patcher automatiquement avec `DroidWorksHD-Installer-vX.Y.Z.exe`
 1. Téléchargez la dernière version de **`DroidWorksHD-Installer-vX.Y.Z.exe`** depuis la [dernière Release GitHub](https://github.com/necrogimp/DroidWorksHD-Port/releases/latest) (exécutable autonome, rien d'autre à télécharger).
 2. **Si le jeu n'est pas encore installé (recommandé)** :
-   - Décompressez le `.zip` téléchargé depuis Internet Archive (vous obtenez le fichier image `.bin` / `.cue` / `.iso`).
-   - Lancez **`DroidWorksHD-Installer-vX.Y.Z.exe`** (cochez `Francais` si souhaité) et cliquez sur **« Je n'ai pas encore le jeu (Installer depuis .bin / .iso)... »**.
-   - Sélectionnez le fichier `.bin`, `.cue` ou `.iso` extrait du `.zip`, puis choisissez le dossier d'installation (par défaut `C:\Program Files (x86)\Lucas Learning\Star Wars DroidWorks`).
+   - Lancez **`DroidWorksHD-Installer-vX.Y.Z.exe`** (cochez `Francais` si souhaité) et cliquez sur **« Je n'ai pas encore le jeu (Installer depuis .zip / .bin / .iso)... »**.
+   - Sélectionnez directement le fichier **`.zip`** téléchargé depuis Internet Archive (ou le `.bin` / `.cue` / `.iso`), puis choisissez le dossier d'installation (par défaut `C:\Program Files (x86)\Lucas Learning\Star Wars DroidWorks`).
    - L'installateur **extrait et installe tout le jeu automatiquement** (avec musiques CD-Audio + raccourcis Menu Démarrer et Bureau), puis propose immédiatement d'appliquer le patch HD !
 3. **Si le jeu est déjà installé** : lancez **`DroidWorksHD-Installer-vX.Y.Z.exe`**, le dossier et la langue (**FR v1.01** ou **EN v1.0**) sont détectés automatiquement — cliquez sur **INSTALLER / PATCHER**.
 
@@ -73,8 +71,8 @@ Compatible automatiquement avec les versions **Française (`v1.01`, avril 1999)*
   - **PurrNet Relay ([purrnet.dev](https://purrnet.dev/))** : multijoueur en ligne gratuit sans ouvrir de ports, sans VPN et sans Steam (entrez simplement le même nom de salon des deux côtés).
   - **Steam (Spacewar / AppID 480)** : optionnel, avec **Inviter / Rejoindre** depuis la liste d'amis Steam et détection automatique de `steam_api.dll` 32-bit à l'installation.
   - **UDP (LAN / IP direct)** : auto-découverte LAN (`F5` Hôte / `F6` Rejoindre / `F8` Téléportation vers l'ami).
-- **Mode Caméra Souris + Clavier (`²`)** : vue souris sans accélération (Raw Input), curseur 2D masqué automatiquement, déplacement `Z`/`S`, **Clic gauche** = Bras du droïde, **Clic droit** = Option spéciale du droïde (`²` ou `Échap` pour quitter).
-- **Audio sans freeze + Volumes persistants** : mixeur logiciel DirectSound 44,1 kHz stéréo (`dwhd_dsound.cpp`) + streaming CD-Audio WAV (`dwhd_audio.cpp`), volumes sauvegardés dans le lanceur.
+- **Mode Caméra Souris + Clavier (`²`)** : vue souris sans accélération (Raw Input), curseur 2D masqué automatiquement, déplacement complet `ZQSD`, **Clic gauche** = Bras du droïde, **Clic droit** = Option spéciale de la tête du droïde (`²` ou `Échap` pour quitter).
+- **Audio sans freeze + Sauvegarde bidirectionnelle des volumes** : mixeur logiciel DirectSound 44,1 kHz stéréo interpolé (`dwhd_dsound.cpp`) + streaming CD-Audio WAV (`dwhd_audio.cpp`), synchronisant automatiquement les curseurs de volume du menu Configuration en jeu, du profil `.plr` et du lanceur.
 - **Stabilisation physique (`FixSlopes=1`)** : verrouillage 60 FPS précis + correctif pentes 15 Hz (`dwhd_hooks.cpp`).
 - **Mise à jour automatique en 1 clic** depuis le lanceur + **Watchdog anti-freeze** (`dwhd_watchdog.cpp`).
 
@@ -90,5 +88,5 @@ Compatible automatiquement avec les versions **Française (`v1.01`, avril 1999)*
 ```cmd
 scripts\build.bat
 scripts\test.bat
-scripts\package_release.bat 1.5.6
+scripts\package_release.bat 1.6.0
 ```

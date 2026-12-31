@@ -51,6 +51,9 @@ void SubclassGameWindow(HWND hwnd);
 // Park or reposition the game's internal 2D software cursor (in 640x480 coordinates)
 void SetGameCursorPos2D(int gx, int gy);
 
+// Deliver a synthetic WM_CHAR to the game's WndProc (e.g. 'h' for Droid Head Special Option)
+void TriggerGameCharKey(char ch);
+
 // Telemetry
 double GetCurrentFPS();
 uint64_t GetFrameCount();

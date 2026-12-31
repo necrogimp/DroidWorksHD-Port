@@ -658,13 +658,15 @@ static bool PickImageFile(HWND hwnd, char* outPath, size_t outSz) {
     if (FAILED(hr) || !pDlg) return false;
 
     COMDLG_FILTERSPEC filters[2] = {
-        { g_uiFrench ? L"Image CD DroidWorks (*.bin;*.iso;*.cue)" : L"DroidWorks CD Image (*.bin;*.iso;*.cue)", L"*.bin;*.iso;*.cue" },
+        { g_uiFrench ? L"Archive / Image CD DroidWorks (*.zip;*.bin;*.iso;*.cue)"
+                     : L"DroidWorks Archive / CD Image (*.zip;*.bin;*.iso;*.cue)",
+          L"*.zip;*.bin;*.iso;*.cue" },
         { g_uiFrench ? L"Tous les fichiers (*.*)" : L"All files (*.*)", L"*.*" }
     };
     pDlg->SetFileTypes(2, filters);
     pDlg->SetTitle(g_uiFrench
-                       ? L"Selectionnez le fichier DroidWorks.bin (ou .iso / .cue)"
-                       : L"Select the DroidWorks.bin (or .iso / .cue) file");
+                       ? L"Selectionnez l'archive .zip (ou .bin / .iso / .cue) de Star Wars DroidWorks"
+                       : L"Select the Star Wars DroidWorks .zip archive (or .bin / .iso / .cue)");
 
     bool picked = false;
     if (SUCCEEDED(pDlg->Show(hwnd))) {
@@ -856,8 +858,8 @@ static void RefreshUiLanguage(HWND hwnd) {
     if (g_hBtnBrowse) SetWindowTextA(g_hBtnBrowse, g_uiFrench ? "Parcourir..." : "Browse...");
     if (g_hBtnFromIso) SetWindowTextA(g_hBtnFromIso,
                                       g_uiFrench
-                                          ? "Je n'ai pas encore le jeu (Installer depuis .bin / .iso)..."
-                                          : "I don't have the game yet (Install from .bin / .iso)...");
+                                          ? "Je n'ai pas encore le jeu (Installer depuis .zip / .bin / .iso)..."
+                                          : "I don't have the game yet (Install from .zip / .bin / .iso)...");
     if (g_hChkShortcut) SetWindowTextA(g_hChkShortcut,
                                        g_uiFrench
                                            ? "Creer un raccourci sur le Bureau"
@@ -917,8 +919,8 @@ static LRESULT CALLBACK InstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             g_hBtnFromIso = CreateWindowA(
                 "BUTTON",
                 g_uiFrench
-                    ? "Je n'ai pas encore le jeu (Installer depuis .bin / .iso)..."
-                    : "I don't have the game yet (Install from .bin / .iso)...",
+                    ? "Je n'ai pas encore le jeu (Installer depuis .zip / .bin / .iso)..."
+                    : "I don't have the game yet (Install from .zip / .bin / .iso)...",
                 WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
                 24, 162, 472, 28, hwnd, (HMENU)ID_BTN_FROM_ISO, nullptr, nullptr);
             SendMessageA(g_hBtnFromIso, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);

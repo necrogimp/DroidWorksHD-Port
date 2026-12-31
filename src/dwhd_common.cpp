@@ -14,14 +14,32 @@ namespace DWHD {
 }
 
 static CRITICAL_SECTION g_logCs;
-static bool g_logCsInit = false;
+static volatile LONG g_logCsState = 0; // 0=uninit, 1=initializing, 2=ready
 static FILE* g_logFile = nullptr;
 
 static void EnsureLogCs() {
-    if (!g_logCsInit) {
+    if (g_logCsState == 2) return;
+    if (InterlockedCompareExchange(&g_logCsState, 1, 0) == 0) {
         InitializeCriticalSection(&g_logCs);
-        g_logCsInit = true;
+        InterlockedExchange(&g_logCsState, 2);
+    } else {
+        while (g_logCsState != 2) {
+            Sleep(0);
+        }
     }
+}
+
+static void TrimInPlace(char* s) {
+    if (!s || !s[0]) return;
+    char* start = s;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') ++start;
+    size_t len = strlen(start);
+    while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t' ||
+                       start[len - 1] == '\r' || start[len - 1] == '\n')) {
+        --len;
+    }
+    if (start != s && len > 0) memmove(s, start, len);
+    s[len] = '\0';
 }
 
 void DWHD_Log(const char* fmt, ...) {
@@ -94,6 +112,7 @@ static bool DirExists(const char* p) {
 }
 
 void DWHD_InitPathsAndConfig(HMODULE hMod) {
+    EnsureLogCs();
     DetectHostExecutable();
 
     char modPath[MAX_PATH] = {0};
@@ -117,8 +136,12 @@ void DWHD_InitPathsAndConfig(HMODULE hMod) {
     g_cfg.vsync          = GetPrivateProfileIntA("Display", "VSync", 1, iniPath) != 0;
     g_cfg.fixSlopes      = GetPrivateProfileIntA("Gameplay", "FixSlopes", 1, iniPath) != 0;
     g_cfg.debugLog       = GetPrivateProfileIntA("Debug", "Log", 1, iniPath) != 0;
-    g_cfg.musicVolume    = GetPrivateProfileIntA("Audio", "MusicVolume", 85, iniPath);
-    g_cfg.soundVolume    = GetPrivateProfileIntA("Audio", "SoundVolume", 85, iniPath);
+    int rawMus = GetPrivateProfileIntA("Audio", "MusicVolume", -1, iniPath);
+    int rawSfx = GetPrivateProfileIntA("Audio", "SoundVolume", -1, iniPath);
+    g_cfg.volumeSavedInIni = (GetPrivateProfileIntA("Audio", "VolumeSaved", 0, iniPath) != 0) ||
+                             (rawMus >= 0) || (rawSfx >= 0);
+    g_cfg.musicVolume    = (rawMus >= 0) ? rawMus : 85;
+    g_cfg.soundVolume    = (rawSfx >= 0) ? rawSfx : 85;
     if (g_cfg.musicVolume < 0) g_cfg.musicVolume = 0;
     if (g_cfg.musicVolume > 100) g_cfg.musicVolume = 100;
     if (g_cfg.soundVolume < 0) g_cfg.soundVolume = 0;
@@ -137,6 +160,14 @@ void DWHD_InitPathsAndConfig(HMODULE hMod) {
     GetPrivateProfileStringA("Multiplayer", "PurrNetRoom", "DroidWorks-Coop", g_cfg.mpPurrRoom, sizeof(g_cfg.mpPurrRoom), iniPath);
     GetPrivateProfileStringA("Multiplayer", "PurrNetRegion", "france", g_cfg.mpPurrRegion, sizeof(g_cfg.mpPurrRegion), iniPath);
     GetPrivateProfileStringA("Multiplayer", "PurrNetServer", "https://purrtransport.purrservers.com", g_cfg.mpPurrServer, sizeof(g_cfg.mpPurrServer), iniPath);
+
+    TrimInPlace(g_cfg.mpMode);
+    TrimInPlace(g_cfg.mpHostIP);
+    TrimInPlace(g_cfg.mpPlayerName);
+    TrimInPlace(g_cfg.mpTransport);
+    TrimInPlace(g_cfg.mpPurrRoom);
+    TrimInPlace(g_cfg.mpPurrRegion);
+    TrimInPlace(g_cfg.mpPurrServer);
 
     if (g_cfg.width < 640) g_cfg.width = 1920;
     if (g_cfg.height < 480) g_cfg.height = 1080;
@@ -168,6 +199,25 @@ void DWHD_InitPathsAndConfig(HMODULE hMod) {
              g_cfg.width, g_cfg.height, g_cfg.targetFps,
              (int)g_cfg.enableHD3D, g_cfg.msaaSamples, (int)g_cfg.fixSlopes,
              g_cfg.mpMode, g_cfg.mpPort);
+}
+
+void DWHD_SaveAudioConfig(int musicVol, int soundVol) {
+    if (musicVol < 0) musicVol = 0;
+    if (musicVol > 100) musicVol = 100;
+    if (soundVol < 0) soundVol = 0;
+    if (soundVol > 100) soundVol = 100;
+    g_cfg.musicVolume = musicVol;
+    g_cfg.soundVolume = soundVol;
+    g_cfg.volumeSavedInIni = true;
+    if (!g_gameDir[0]) return;
+    char iniPath[MAX_PATH];
+    _snprintf_s(iniPath, sizeof(iniPath), _TRUNCATE, "%s\\DroidWorksHD.ini", g_gameDir);
+    char buf[16];
+    _snprintf_s(buf, sizeof(buf), _TRUNCATE, "%d", musicVol);
+    WritePrivateProfileStringA("Audio", "MusicVolume", buf, iniPath);
+    _snprintf_s(buf, sizeof(buf), _TRUNCATE, "%d", soundVol);
+    WritePrivateProfileStringA("Audio", "SoundVolume", buf, iniPath);
+    WritePrivateProfileStringA("Audio", "VolumeSaved", "1", iniPath);
 }
 
 void DWHD_Get2DRect(int& outX, int& outY, int& outW, int& outH) {

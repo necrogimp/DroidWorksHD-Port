@@ -1,5 +1,6 @@
 #include "dwhd_hud.h"
 #include "dwhd_multiplayer.h"
+#include "dwhd_addrs.h"
 #include <d3dcompiler.h>
 #include <vector>
 #include <string.h>
@@ -7,9 +8,9 @@
 
 namespace DWHD {
 
-// Compact 8x8 monochrome ASCII font (chars 32..126, 95 glyphs)
+// Compact 8x8 monochrome ASCII font (chars 32..126 + index 95 = superscript '²', 96 glyphs)
 // Standard classic 8x8 bitmap font (public domain / IBM VGA style)
-static const uint8_t g_font8x8[95][8] = {
+static const uint8_t g_font8x8[96][8] = {
     {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, // ' ' 32
     {0x18,0x3C,0x3C,0x18,0x18,0x00,0x18,0x00}, // '!'
     {0x6C,0x6C,0x24,0x00,0x00,0x00,0x00,0x00}, // '"'
@@ -104,7 +105,8 @@ static const uint8_t g_font8x8[95][8] = {
     {0x0E,0x18,0x18,0x70,0x18,0x18,0x0E,0x00}, // '{'
     {0x18,0x18,0x18,0x00,0x18,0x18,0x18,0x00}, // '|'
     {0x70,0x18,0x18,0x0E,0x18,0x18,0x70,0x00}, // '}'
-    {0x76,0xDC,0x00,0x00,0x00,0x00,0x00,0x00}  // '~' 126
+    {0x76,0xDC,0x00,0x00,0x00,0x00,0x00,0x00}, // '~' 126
+    {0x70,0x88,0x10,0x20,0xF8,0x00,0x00,0x00}  // '²' (glyph 95)
 };
 
 struct HudVert {
@@ -141,7 +143,7 @@ float4 PSHud(VSOut i) : SV_Target {
 )";
 
 static constexpr uint32_t HUD_MAX_VERTS = 16384;
-static constexpr int FONT_COLS = 95;
+static constexpr int FONT_COLS = 96;
 static constexpr int FONT_TEX_W = FONT_COLS * 8;
 static constexpr int FONT_TEX_H = 8;
 
@@ -287,6 +289,38 @@ static void PushRect(float x, float y, float w, float h, float r, float g, float
     PushQuad(x, y, x + w, y + h, -1.0f, -1.0f, -1.0f, -1.0f, r, g, b, a, sw, sh);
 }
 
+static int MapLatin1ToGlyph(unsigned char code) {
+    if (code >= 32 && code <= 126) return (int)(code - 32);
+    if (code == 0xB2) return 95; // '²'
+    switch (code) {
+        case 0xC0: case 0xC1: case 0xC2: case 0xC3: case 0xC4: case 0xC5: return 'A' - 32;
+        case 0xC7: return 'C' - 32;
+        case 0xC8: case 0xC9: case 0xCA: case 0xCB: return 'E' - 32;
+        case 0xCC: case 0xCD: case 0xCE: case 0xCF: return 'I' - 32;
+        case 0xD2: case 0xD3: case 0xD4: case 0xD5: case 0xD6: return 'O' - 32;
+        case 0xD9: case 0xDA: case 0xDB: case 0xDC: return 'U' - 32;
+        case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE4: case 0xE5: return 'a' - 32;
+        case 0xE7: return 'c' - 32;
+        case 0xE8: case 0xE9: case 0xEA: case 0xEB: return 'e' - 32;
+        case 0xEC: case 0xED: case 0xEE: case 0xEF: return 'i' - 32;
+        case 0xF2: case 0xF3: case 0xF4: case 0xF5: case 0xF6: return 'o' - 32;
+        case 0xF9: case 0xFA: case 0xFB: case 0xFC: return 'u' - 32;
+        default: return -1;
+    }
+}
+
+static int CountDisplayChars(const char* text) {
+    if (!text) return 0;
+    int n = 0;
+    for (const unsigned char* p = (const unsigned char*)text; *p; ++p) {
+        if ((p[0] == 0xC2 || p[0] == 0xC3) && (p[1] & 0xC0) == 0x80) {
+            ++p;
+        }
+        ++n;
+    }
+    return n;
+}
+
 static void PushText(float x, float y, float scale, const char* text, float r, float g, float b, float a, int sw, int sh) {
     if (!text) return;
     float cx = x;
@@ -294,8 +328,13 @@ static void PushText(float x, float y, float scale, const char* text, float r, f
     float gh = 8.0f * scale;
     for (const unsigned char* p = (const unsigned char*)text; *p; ++p) {
         unsigned char ch = *p;
-        if (ch >= 32 && ch <= 126) {
-            int idx = (int)(ch - 32);
+        // Decode 2-byte UTF-8 Latin-1 supplement (U+0080..U+00FF, e.g. '²' = C2 B2, 'é' = C3 A9)
+        if ((ch == 0xC2 || ch == 0xC3) && (p[1] & 0xC0) == 0x80) {
+            ch = (unsigned char)(((ch & 0x03u) << 6) | (p[1] & 0x3Fu));
+            ++p;
+        }
+        int idx = MapLatin1ToGlyph(ch);
+        if (idx >= 0 && idx < FONT_COLS) {
             float u0 = (float)(idx * 8) / (float)FONT_TEX_W;
             float u1 = (float)((idx + 1) * 8) / (float)FONT_TEX_W;
             PushQuad(cx, y, cx + gw, y + gh, u0, 0.0f, u1, 1.0f, r, g, b, a, sw, sh);
@@ -313,6 +352,7 @@ void HudRender(ID3D11DeviceContext* ctx, int sw, int sh) {
 
     g_hudVerts.clear();
 
+    const bool fr = g_isFrenchExe;
     const float scale = (sh >= 900) ? 2.0f : 1.5f;
     const float padX = 14.0f;
     const float padY = 10.0f;
@@ -320,30 +360,41 @@ void HudRender(ID3D11DeviceContext* ctx, int sw, int sh) {
 
     char line1[128] = "";
     char line2[128] = "";
-    char line3[128] = "F5:Heberger  F6:Rejoindre  F8:TP 2eme joueur  F9:HUD";
+    const char* line3 = fr
+        ? "F5:Heberger  F6:Rejoindre  F8:TP 2eme joueur  F9:HUD  ²:Souris"
+        : "F5:Host  F6:Join  F8:TP to Peer  F9:HUD  `:MouseLook";
 
     float statusR = 0.35f, statusG = 0.90f, statusB = 1.0f;
 
     if (snap.mode == MPMode::Host) {
         if (snap.connected) {
-            _snprintf_s(line1, sizeof(line1), _TRUNCATE, "CO-OP HOTE (:%d) | CONNECTE: %s (%dms)",
-                        snap.port, snap.peerName, snap.pingMs);
+            _snprintf_s(line1, sizeof(line1), _TRUNCATE,
+                        fr ? "CO-OP HOTE (%s) | CONNECTE: %s (%dms)"
+                           : "CO-OP HOST (%s) | CONNECTED: %s (%dms)",
+                        snap.peerIP[0] ? snap.peerIP : "UDP", snap.peerName, snap.pingMs);
             statusR = 0.25f; statusG = 1.0f; statusB = 0.45f;
         } else {
-            _snprintf_s(line1, sizeof(line1), _TRUNCATE, "CO-OP HOTE (:%d) | En attente du 2eme joueur...", snap.port);
+            _snprintf_s(line1, sizeof(line1), _TRUNCATE,
+                        fr ? "CO-OP HOTE (:%d) | En attente du 2eme joueur..."
+                           : "CO-OP HOST (:%d) | Waiting for 2nd player...",
+                        snap.port);
             statusR = 0.35f; statusG = 0.90f; statusB = 1.0f;
         }
     } else if (snap.mode == MPMode::Client) {
         if (snap.connected) {
-            _snprintf_s(line1, sizeof(line1), _TRUNCATE, "CO-OP CLIENT (%s) | CONNECTE: %s (%dms)",
+            _snprintf_s(line1, sizeof(line1), _TRUNCATE,
+                        fr ? "CO-OP CLIENT (%s) | CONNECTE: %s (%dms)"
+                           : "CO-OP CLIENT (%s) | CONNECTED: %s (%dms)",
                         snap.peerIP, snap.peerName, snap.pingMs);
             statusR = 0.25f; statusG = 1.0f; statusB = 0.45f;
         } else {
-            _snprintf_s(line1, sizeof(line1), _TRUNCATE, "CO-OP CLIENT | Recherche de l'hote...");
+            _snprintf_s(line1, sizeof(line1), _TRUNCATE,
+                        fr ? "CO-OP CLIENT | Recherche de l'hote..."
+                           : "CO-OP CLIENT | Searching for host...");
             statusR = 1.0f; statusG = 0.85f; statusB = 0.25f;
         }
     } else {
-        _snprintf_s(line1, sizeof(line1), _TRUNCATE, "DROIDWORKS HD CO-OP");
+        _snprintf_s(line1, sizeof(line1), _TRUNCATE, "DROIDWORKS HD");
     }
 
     if (snap.toastMsg[0]) {
@@ -351,23 +402,38 @@ void HudRender(ID3D11DeviceContext* ctx, int sw, int sh) {
     } else if (snap.connected) {
         if (snap.localInMission && snap.remoteInMission) {
             if (snap.sameLevel) {
-                _snprintf_s(line2, sizeof(line2), _TRUNCATE, "Mission synchronisee (%s) - Droide visible!", snap.localLevel);
+                _snprintf_s(line2, sizeof(line2), _TRUNCATE,
+                            fr ? "Mission synchronisee (%s) - Droide visible!"
+                               : "Mission synced (%s) - Co-op droid active!",
+                            snap.localLevel);
             } else {
-                _snprintf_s(line2, sizeof(line2), _TRUNCATE, "Mission differente! Vous:%s / %s:%s",
+                _snprintf_s(line2, sizeof(line2), _TRUNCATE,
+                            fr ? "Mission differente! Vous:%s / %s:%s"
+                               : "Different mission! You:%s / %s:%s",
                             snap.localLevel, snap.peerName, snap.remoteLevel);
             }
         } else if (snap.localInMission) {
-            _snprintf_s(line2, sizeof(line2), _TRUNCATE, "En mission (%s) - En attente de %s...", snap.localLevel, snap.peerName);
+            _snprintf_s(line2, sizeof(line2), _TRUNCATE,
+                        fr ? "En mission (%s) - En attente de %s..."
+                           : "In mission (%s) - Waiting for %s...",
+                        snap.localLevel, snap.peerName);
         } else if (snap.remoteInMission) {
-            _snprintf_s(line2, sizeof(line2), _TRUNCATE, "%s est en mission (%s) - Lancez la meme!", snap.peerName, snap.remoteLevel);
+            _snprintf_s(line2, sizeof(line2), _TRUNCATE,
+                        fr ? "%s est en mission (%s) - Lancez la meme!"
+                           : "%s is in mission (%s) - Launch the same one!",
+                        snap.peerName, snap.remoteLevel);
         } else {
-            _snprintf_s(line2, sizeof(line2), _TRUNCATE, "Dans l'atelier / menus - Lancez la meme mission ensemble!");
+            _snprintf_s(line2, sizeof(line2), _TRUNCATE,
+                        fr ? "Dans l'atelier / menus - Lancez la meme mission ensemble!"
+                           : "In workshop / menus - Launch the same mission together!");
         }
     }
 
-    int maxChars = (int)strlen(line1);
-    if ((int)strlen(line2) > maxChars) maxChars = (int)strlen(line2);
-    if (snap.mode != MPMode::Off && (int)strlen(line3) > maxChars) maxChars = (int)strlen(line3);
+    int maxChars = CountDisplayChars(line1);
+    int c2 = CountDisplayChars(line2);
+    int c3 = CountDisplayChars(line3);
+    if (c2 > maxChars) maxChars = c2;
+    if (snap.mode != MPMode::Off && c3 > maxChars) maxChars = c3;
 
     int numLines = 1 + (line2[0] ? 1 : 0) + (snap.mode != MPMode::Off ? 1 : 0);
     float boxX = 16.0f;

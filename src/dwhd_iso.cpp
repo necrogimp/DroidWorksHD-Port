@@ -283,6 +283,143 @@ static bool EnsureDirRecursive(const char* path) {
     return (a != INVALID_FILE_ATTRIBUTES) && ((a & FILE_ATTRIBUTE_DIRECTORY) != 0);
 }
 
+static void DeleteDirRecursive(const char* dirPath) {
+    if (!dirPath || strlen(dirPath) < 8) return;
+    char search[MAX_PATH];
+    _snprintf_s(search, sizeof(search), _TRUNCATE, "%s\\*", dirPath);
+    WIN32_FIND_DATAA fd = {};
+    HANDLE hFind = FindFirstFileA(search, &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            char full[MAX_PATH];
+            _snprintf_s(full, sizeof(full), _TRUNCATE, "%s\\%s", dirPath, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                DeleteDirRecursive(full);
+            } else {
+                SetFileAttributesA(full, FILE_ATTRIBUTE_NORMAL);
+                DeleteFileA(full);
+            }
+        } while (FindNextFileA(hFind, &fd));
+        FindClose(hFind);
+    }
+    RemoveDirectoryA(dirPath);
+}
+
+static bool RunHiddenProcessWait(char* cmdLine, DWORD timeoutMs) {
+    STARTUPINFOA si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessA(nullptr, cmdLine, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    DWORD waitRc = WaitForSingleObject(pi.hProcess, timeoutMs);
+    DWORD exitCode = 1;
+    if (waitRc == WAIT_OBJECT_0) {
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (waitRc == WAIT_OBJECT_0 && exitCode == 0);
+}
+
+static bool UnpackZipToTempDir(const char* zipPath, const char* tempDir) {
+    EnsureDirRecursive(tempDir);
+
+    // 1. Prefer Windows 10/11 built-in native bsdtar (C:\Windows\System32\tar.exe) — fast C++ extraction!
+    char sysDir[MAX_PATH] = {};
+    GetSystemDirectoryA(sysDir, MAX_PATH);
+    char tarExe[MAX_PATH];
+    _snprintf_s(tarExe, sizeof(tarExe), _TRUNCATE, "%s\\tar.exe", sysDir);
+    if (GetFileAttributesA(tarExe) != INVALID_FILE_ATTRIBUTES) {
+        char cmd[MAX_PATH * 3];
+        _snprintf_s(cmd, sizeof(cmd), _TRUNCATE, "\"%s\" -xf \"%s\" -C \"%s\"", tarExe, zipPath, tempDir);
+        if (RunHiddenProcessWait(cmd, 300000)) {
+            return true;
+        }
+    }
+
+    // 2. Fallback: PowerShell Expand-Archive
+    char psCmd[MAX_PATH * 3 + 128];
+    _snprintf_s(psCmd, sizeof(psCmd), _TRUNCATE,
+                "powershell.exe -NoProfile -NonInteractive -Command \"Expand-Archive -LiteralPath '%s' -DestinationPath '%s' -Force\"",
+                zipPath, tempDir);
+    return RunHiddenProcessWait(psCmd, 600000);
+}
+
+struct ZipScanHits {
+    std::string cuePath;
+    std::string binPath;
+    std::string isoPath;
+    std::string exeDir;
+};
+
+static void ScanExtractedZipTree(const char* dir, int depth, ZipScanHits& hits) {
+    if (depth > 5) return;
+    char search[MAX_PATH];
+    _snprintf_s(search, sizeof(search), _TRUNCATE, "%s\\*", dir);
+    WIN32_FIND_DATAA fd = {};
+    HANDLE hFind = FindFirstFileA(search, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+    do {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+        char full[MAX_PATH];
+        _snprintf_s(full, sizeof(full), _TRUNCATE, "%s\\%s", dir, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            ScanExtractedZipTree(full, depth + 1, hits);
+        } else {
+            const char* dot = strrchr(fd.cFileName, '.');
+            if (_stricmp(fd.cFileName, "DroidWorks.exe") == 0 && hits.exeDir.empty()) {
+                hits.exeDir = dir;
+            } else if (dot) {
+                if (_stricmp(dot, ".cue") == 0 && hits.cuePath.empty()) hits.cuePath = full;
+                else if (_stricmp(dot, ".bin") == 0 && hits.binPath.empty()) hits.binPath = full;
+                else if (_stricmp(dot, ".iso") == 0 && hits.isoPath.empty()) hits.isoPath = full;
+            }
+        }
+    } while (FindNextFileA(hFind, &fd));
+    FindClose(hFind);
+}
+
+static bool CopyPreExtractedFolder(const char* srcRoot, const char* destDir) {
+    if (!EnsureDirRecursive(destDir)) return false;
+    auto copyFlat = [](const char* sDir, const char* dDir) {
+        char search[MAX_PATH];
+        _snprintf_s(search, sizeof(search), _TRUNCATE, "%s\\*", sDir);
+        WIN32_FIND_DATAA fd = {};
+        HANDLE hFind = FindFirstFileA(search, &fd);
+        if (hFind == INVALID_HANDLE_VALUE) return;
+        CreateDirectoryA(dDir, nullptr);
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            char s[MAX_PATH], d[MAX_PATH];
+            _snprintf_s(s, sizeof(s), _TRUNCATE, "%s\\%s", sDir, fd.cFileName);
+            _snprintf_s(d, sizeof(d), _TRUNCATE, "%s\\%s", dDir, fd.cFileName);
+            CopyFileA(s, d, FALSE);
+        } while (FindNextFileA(hFind, &fd));
+        FindClose(hFind);
+    };
+    copyFlat(srcRoot, destDir);
+    char sMov[MAX_PATH], dMov[MAX_PATH];
+    _snprintf_s(sMov, sizeof(sMov), _TRUNCATE, "%s\\Movie", srcRoot);
+    _snprintf_s(dMov, sizeof(dMov), _TRUNCATE, "%s\\Movie", destDir);
+    if (GetFileAttributesA(sMov) != INVALID_FILE_ATTRIBUTES) copyFlat(sMov, dMov);
+    char sMus[MAX_PATH], dMus[MAX_PATH];
+    _snprintf_s(sMus, sizeof(sMus), _TRUNCATE, "%s\\Music", srcRoot);
+    _snprintf_s(dMus, sizeof(dMus), _TRUNCATE, "%s\\Music", destDir);
+    if (GetFileAttributesA(sMus) != INVALID_FILE_ATTRIBUTES) copyFlat(sMus, dMus);
+    char dPlr[MAX_PATH];
+    _snprintf_s(dPlr, sizeof(dPlr), _TRUNCATE, "%s\\Player", destDir);
+    CreateDirectoryA(dPlr, nullptr);
+    char testExe[MAX_PATH];
+    _snprintf_s(testExe, sizeof(testExe), _TRUNCATE, "%s\\DroidWorks.exe", destDir);
+    return GetFileAttributesA(testExe) != INVALID_FILE_ATTRIBUTES;
+}
+
 bool ExtractDroidWorksFromImage(const char* imagePath,
                                 const char* destDir,
                                 bool frenchUi,
@@ -296,12 +433,63 @@ bool ExtractDroidWorksFromImage(const char* imagePath,
     if (outError && outErrorSize > 0) outError[0] = 0;
 
     std::string binPath = imagePath;
+    size_t dot = binPath.rfind('.');
+    std::string ext = (dot != std::string::npos) ? binPath.substr(dot) : "";
+
+    // Direct .zip archive support (e.g. downloaded straight from Internet Archive!)
+    if (_stricmp(ext.c_str(), ".zip") == 0) {
+        char tmpBase[MAX_PATH] = {};
+        if (GetTempPathA(MAX_PATH, tmpBase) == 0) {
+            setErr(frenchUi ? "Impossible d'acceder au dossier temporaire Windows."
+                            : "Unable to access Windows temporary folder.");
+            return false;
+        }
+        char zipTmpDir[MAX_PATH];
+        _snprintf_s(zipTmpDir, sizeof(zipTmpDir), _TRUNCATE, "%sdwhd_zip_%lu", tmpBase, (unsigned long)GetTickCount());
+
+        if (progressCb) {
+            progressCb(frenchUi ? "Decompression de l'archive .zip en cours (patientez)..."
+                                : "Extracting .zip archive (please wait)...",
+                       5, userData);
+        }
+        if (!UnpackZipToTempDir(imagePath, zipTmpDir)) {
+            DeleteDirRecursive(zipTmpDir);
+            setErr(frenchUi ? "Impossible de decompresser le fichier .zip."
+                            : "Failed to extract the .zip archive.");
+            return false;
+        }
+
+        ZipScanHits hits;
+        ScanExtractedZipTree(zipTmpDir, 0, hits);
+        bool ok = false;
+        // Prefer .cue first so Red Book CD-Audio music tracks (track02..13.wav) are extracted too!
+        const char* innerImg = !hits.cuePath.empty() ? hits.cuePath.c_str()
+                             : (!hits.binPath.empty() ? hits.binPath.c_str()
+                             : (!hits.isoPath.empty() ? hits.isoPath.c_str() : nullptr));
+        if (innerImg) {
+            ok = ExtractDroidWorksFromImage(innerImg, destDir, frenchUi, progressCb, userData, outError, outErrorSize);
+        } else if (!hits.exeDir.empty()) {
+            if (progressCb) {
+                progressCb(frenchUi ? "Copie des fichiers du jeu..." : "Copying game files...", 80, userData);
+            }
+            ok = CopyPreExtractedFolder(hits.exeDir.c_str(), destDir);
+            if (!ok) {
+                setErr(frenchUi ? "Impossible de copier les fichiers extraits."
+                                : "Unable to copy extracted game files.");
+            }
+        } else {
+            setErr(frenchUi ? "Aucune image CD (.bin/.cue/.iso) ni DroidWorks.exe trouve dans ce .zip."
+                            : "No CD image (.bin/.cue/.iso) or DroidWorks.exe found inside this .zip.");
+        }
+
+        DeleteDirRecursive(zipTmpDir);
+        return ok;
+    }
+
     std::string cuePath;
     std::vector<CueAudioTrack> audioTracks;
 
-    // Resolve .cue <-> .bin pair automatically
-    size_t dot = binPath.rfind('.');
-    std::string ext = (dot != std::string::npos) ? binPath.substr(dot) : "";
+    // Resolve .cue <-> .bin pair automatically (even if .cue has a different filename in the same folder!)
     if (_stricmp(ext.c_str(), ".cue") == 0) {
         cuePath = binPath;
         std::string binName;
@@ -316,6 +504,21 @@ bool ExtractDroidWorksFromImage(const char* imagePath,
             cuePath = candCue;
             std::string dummyBin;
             ParseCueFile(cuePath.c_str(), dummyBin, audioTracks);
+        } else {
+            // Scan same directory for any *.cue file that contains AUDIO tracks
+            size_t slash = binPath.find_last_of("\\/");
+            std::string dir = (slash != std::string::npos) ? binPath.substr(0, slash + 1) : "";
+            std::string pattern = dir + "*.cue";
+            WIN32_FIND_DATAA fd = {};
+            HANDLE hFind = FindFirstFileA(pattern.c_str(), &fd);
+            if (hFind != INVALID_HANDLE_VALUE) {
+                std::string fullCue = dir + fd.cFileName;
+                FindClose(hFind);
+                std::string dummyBin;
+                if (ParseCueFile(fullCue.c_str(), dummyBin, audioTracks) && !audioTracks.empty()) {
+                    cuePath = fullCue;
+                }
+            }
         }
     }
 

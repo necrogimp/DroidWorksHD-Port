@@ -631,7 +631,56 @@ static bool ApplyRemoteCustomDroidModelSafe() {
         float sz = *(float*)(newStatsBuf + 0x100);
         float radius = sqrtf(sx * sx + sy * sy + sz * sz) * 0.5f;
         if (isfinite(radius) && radius > 0.05f && radius < 20.0f) {
-            *(float*)((uint8_t*)pNewModel + 0x38) = radius;
+            // Exact 32-bit rdModel3.radius offset is +0x5C (= newStatsBuf + 0xC4; NOT +0x38 which is aGeos[2].aMeshes!)
+            *(float*)((uint8_t*)pNewModel + 0x5C) = radius;
+        }
+
+        // Replicate dwGuiInGame::StartMission's exact z-rebase (DroidWorks.exe @ 0x0041FF10..0x004200DC):
+        // The peer's transmitted ThingPos.z is centered at floorZ + newHeight, so we MUST rebase
+        // model.insertOffset.z (+0xE8), aHierarchyNodes[0].pos.z (+0x74), eyeOffset.z (+0xF4),
+        // and all 24 merged rdKeyframe root joint entries (+0x44C..0x4AC) by dz = newHeight - insertOffset.z,
+        // otherwise tall legged droids float or sink relative to wheeled droids!
+        uint32_t capFlags = *(uint32_t*)(newStatsBuf + 0x30);
+        float half = sz;
+        if ((capFlags & 0x80000u) == 0) {
+            if (half < sx) half = sx;
+            if (half < sy) half = sy;
+        } else {
+            if (sx < half) half = sx;
+            if (sy < half) half = sy;
+        }
+        float newHeight = half * 0.5f;
+        if (!isfinite(newHeight) || newHeight < 0.05f) newHeight = 0.05f;
+
+        float& insertOffZ = *(float*)(newStatsBuf + 0xE8);
+        float dz = newHeight - insertOffZ;
+        if (isfinite(dz) && fabsf(dz) > 1e-5f && fabsf(dz) < 10.0f) {
+            insertOffZ = newHeight;
+            *(float*)((uint8_t*)hNodesPtr + 0x74) -= dz; // aHierarchyNodes[0].pos.z
+            *(float*)(newStatsBuf + 0xF4) -= dz;         // eyeOffset.z
+            for (int ki = 0; ki < 24; ++ki) {
+                uint8_t* pKf = *(uint8_t**)(newStatsBuf + 0x44C + ki * 4);
+                if (!pKf) continue;
+                uint8_t* pJoint = *(uint8_t**)(pKf + 0x3C); // pKf->aNodes (root joint 0)
+                if (!pJoint) continue;
+                uint32_t numEntries = *(uint32_t*)(pJoint + 0x24);
+                uint8_t* aEntries   = *(uint8_t**)(pJoint + 0x28);
+                if (numEntries == 0) {
+                    uint8_t* scratch = (uint8_t*)GameHeapAlloc(0x38);
+                    if (scratch) {
+                        memset(scratch, 0, 0x38);
+                        *(uint8_t**)(pJoint + 0x28) = scratch;
+                        *(uint32_t*)(pJoint + 0x24) = 1;
+                        numEntries = 1;
+                        aEntries = scratch;
+                    }
+                }
+                if (aEntries && numEntries <= 4096) {
+                    for (uint32_t ei = 0; ei < numEntries; ++ei) {
+                        *(float*)(aEntries + ei * 0x38 + 0x10) -= dz; // rdAnimEntry.pos.z
+                    }
+                }
+            }
         }
 
         // 5. Commit atomically: ONLY NOW detach the old model and swap in the verified new model!
@@ -1843,6 +1892,12 @@ static void PumpIncomingPackets(DWORD now) {
             int n = Steam_ReadP2P(buf, sizeof(buf), senderId);
             if (n <= 0) break;
             HandleIncomingPacket(buf, n, 1, senderId, dummy, now);
+        }
+    }
+    if (PurrNet_IsRunning() || _stricmp(g_cfg.mpTransport, "purrnet") == 0) {
+        char purrEvt[128];
+        if (PurrNet_PopStatusEvent(purrEvt, sizeof(purrEvt))) {
+            SetToast("%s", purrEvt);
         }
     }
     if (PurrNet_IsRunning()) {

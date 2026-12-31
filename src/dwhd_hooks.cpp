@@ -28,6 +28,7 @@ static uint8_t* g_trampolineTrackMove = nullptr;
 static uint8_t* g_trampolineCogSendEx = nullptr;
 static uint8_t* g_trampolineFreezePlayer = nullptr;
 static uint8_t* g_trampolineUnfreezePlayer = nullptr;
+static uint8_t* g_trampolineLoadPlr = nullptr;
 
 static uint8_t* BuildTrampoline(uintptr_t targetAddr, size_t stealBytes) {
     uint8_t* mem = (uint8_t*)VirtualAlloc(nullptr, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -272,6 +273,9 @@ static volatile LONG g_mouseDeltaX = 0;
 static volatile LONG g_mouseDeltaY = 0;
 static volatile LONG g_mouseLmbDown = 0;
 static volatile LONG g_mouseRmbDown = 0;
+static volatile LONG g_mouseMmbDown = 0;
+static volatile LONG g_mouseLmbLatch = 0;
+static volatile LONG g_mouseMmbLatch = 0;
 static bool          g_rawInputRegistered = false;
 static HWND          g_mouseLookHwnd = nullptr;
 static volatile bool g_diNeedReleaseMove = false;
@@ -302,6 +306,9 @@ void Controls_DisableMouseLook() {
         InterlockedExchange(&g_mouseDeltaY, 0);
         InterlockedExchange(&g_mouseLmbDown, 0);
         InterlockedExchange(&g_mouseRmbDown, 0);
+        InterlockedExchange(&g_mouseMmbDown, 0);
+        InterlockedExchange(&g_mouseLmbLatch, 0);
+        InterlockedExchange(&g_mouseMmbLatch, 0);
         g_diNeedReleaseMove = true;
         // Restore the game's 2D cursor to screen center so it is immediately usable in menus
         POINT center = {};
@@ -310,7 +317,7 @@ void Controls_DisableMouseLook() {
             SetCursorPos(center.x, center.y);
         }
         SetGameCursorPos2D(320, 240);
-        MP_ShowToast("Mode Souris + Clavier DESACTIVE");
+        MP_ShowToast(g_isFrenchExe ? "Mode Souris + Clavier DESACTIVE" : "Mouse + Keyboard mode OFF");
     }
 }
 
@@ -323,7 +330,9 @@ void Controls_ToggleMouseLook(HWND hwnd) {
     uint8_t* world = *(uint8_t**)g_addr.sithWorld_pCurWorld;
     uint8_t* localPlayer = *(uint8_t**)g_addr.sithPlayer_pLocal;
     if (!world || !localPlayer) {
-        MP_ShowToast("Mode Souris + Clavier disponible en mission 3D uniquement.");
+        MP_ShowToast(g_isFrenchExe
+                         ? "Mode Souris + Clavier disponible en mission 3D uniquement."
+                         : "Mouse + Keyboard mode is only available inside 3D missions.");
         return;
     }
     if (!g_rawInputRegistered && hwnd) {
@@ -344,13 +353,18 @@ void Controls_ToggleMouseLook(HWND hwnd) {
         InterlockedExchange(&g_mouseDeltaY, 0);
         InterlockedExchange(&g_mouseLmbDown, 0);
         InterlockedExchange(&g_mouseRmbDown, 0);
+        InterlockedExchange(&g_mouseMmbDown, 0);
+        InterlockedExchange(&g_mouseLmbLatch, 0);
+        InterlockedExchange(&g_mouseMmbLatch, 0);
         // Park the game's internal 2D software cursor at bottom-right (639,479) so it is hidden off-screen
         SetGameCursorPos2D(639, 479);
         SetCursor(nullptr);
         InterlockedExchange(&g_mouseLookActive, 1);
         ClipCursor(&scrRc);
         SetCursorPos(center.x, center.y);
-        MP_ShowToast("Mode Souris+Clavier ACTIVE (Z/S, ClicG=Bras, ClicD=Special, ² quitter)");
+        MP_ShowToast(g_isFrenchExe
+                         ? "Mode Souris+Clavier ACTIVE (ZQSD, ClicG=Bras, ClicD=Special, ² quitter)"
+                         : "Mouse+Keyboard ON (WASD, LClick=Arm, RClick=Special, ` to exit)");
     }
 }
 
@@ -360,10 +374,16 @@ bool Controls_IsMouseLookActive() {
 
 void Controls_SetMouseLeftButton(bool down) {
     InterlockedExchange(&g_mouseLmbDown, down ? 1 : 0);
+    if (down) InterlockedExchange(&g_mouseLmbLatch, 1);
 }
 
 void Controls_SetMouseRightButton(bool down) {
     InterlockedExchange(&g_mouseRmbDown, down ? 1 : 0);
+}
+
+void Controls_SetMouseMiddleButton(bool down) {
+    InterlockedExchange(&g_mouseMmbDown, down ? 1 : 0);
+    if (down) InterlockedExchange(&g_mouseMmbLatch, 1);
 }
 
 void Controls_OnRawInput(LPARAM lParam) {
@@ -486,7 +506,7 @@ static PFN_DIGetDeviceState   g_origDIGetDeviceState   = nullptr;
 static PFN_DIGetDeviceData    g_origDIGetDeviceData    = nullptr;
 static void*                  g_diKeyboardDev          = nullptr;
 static bool                   g_diSentLmb              = false;
-static bool                   g_diSentRmb              = false;
+static bool                   g_diSentMmb              = false;
 static DWORD                  g_diSynthSeq             = 0x7F000000u;
 
 static bool PatchVtableSlot(void* comObj, int slotIdx, void* newFn, void** outOrig) {
@@ -509,14 +529,21 @@ static HRESULT STDMETHODCALLTYPE Hook_DIGetDeviceState(void* self, DWORD cbData,
         uint8_t* keys = (uint8_t*)lpvData;
         bool zDown   = (keys[0x11] & 0x80) != 0; // DIK_W ('Z' on AZERTY, 'W' on QWERTY)
         bool sDown   = (keys[0x1F] & 0x80) != 0; // DIK_S ('S')
+        bool qDown   = (keys[0x1E] & 0x80) != 0; // DIK_A ('Q' on AZERTY, 'A' on QWERTY)
+        bool dDown   = (keys[0x20] & 0x80) != 0; // DIK_D ('D')
         bool lmbDown = (g_mouseLmbDown != 0);
-        bool rmbDown = (g_mouseRmbDown != 0);
+        bool mmbDown = (g_mouseMmbDown != 0);
 
         if (zDown) keys[0xC8] |= 0x80;           // DIK_UP (Forward)
         if (sDown) keys[0xD0] |= 0x80;           // DIK_DOWN (Backward)
-        keys[0x11] = 0;                          // Suppress raw W/Z action
-        keys[0x1F] = lmbDown ? 0x80 : 0x00;      // Left Click triggers S (droid arm)!
-        if (rmbDown) keys[0x23] |= 0x80;         // Right Click triggers H (special head function)!
+        if (qDown) keys[0x4F] |= 0x80;           // DIK_NUMPAD1 (Strafe Left)
+        if (dDown) keys[0x51] |= 0x80;           // DIK_NUMPAD3 (Strafe Right)
+        keys[0x11] = 0;                          // Suppress raw W/Z
+        keys[0x1F] = 0;                          // Suppress raw S (arm mapped to 0x49)
+        keys[0x1E] = 0;                          // Suppress raw A/Q (left arm mapped to 0x47)
+        keys[0x20] = 0;                          // Suppress raw D (prevents CENTER resetting camera pitch!)
+        if (lmbDown) keys[0x49] |= 0x80;         // Left Click -> DIK_NUMPAD9 (Droid Arm 1/auto)
+        if (mmbDown) keys[0x47] |= 0x80;         // Middle Click -> DIK_NUMPAD7 (Droid Arm 2)
     }
     return hr;
 }
@@ -538,54 +565,53 @@ static HRESULT STDMETHODCALLTYPE Hook_DIGetDeviceData(void* self, DWORD cbObject
             for (DWORD i = 0; i < count; ++i) {
                 DW_DIDEVICEOBJECTDATA* ev = (DW_DIDEVICEOBJECTDATA*)(base + i * cbObjectData);
                 if (ev->dwOfs == 0x11) {
-                    ev->dwOfs = 0xC8; // DIK_W ('Z' AZERTY / 'W' QWERTY) -> DIK_UP (Forward)
+                    ev->dwOfs = 0xC8; // Z/W -> DIK_UP (Forward)
                 } else if (ev->dwOfs == 0x1F) {
-                    ev->dwOfs = 0xD0; // DIK_S ('S') -> DIK_DOWN (Backward)
+                    ev->dwOfs = 0xD0; // S   -> DIK_DOWN (Backward)
+                } else if (ev->dwOfs == 0x1E) {
+                    ev->dwOfs = 0x4F; // Q/A -> DIK_NUMPAD1 (Strafe Left)
+                } else if (ev->dwOfs == 0x20) {
+                    ev->dwOfs = 0x51; // D   -> DIK_NUMPAD3 (Strafe Right, avoids CENTER pitch reset!)
                 }
             }
         }
 
         if (!isPeek) {
             DWORD nowMs = GetTickCount();
-            bool wantLmb = (g_mouseLookActive && g_mouseLmbDown != 0);
-            if (wantLmb != g_diSentLmb && count < maxOut) {
-                DW_DIDEVICEOBJECTDATA* ev = (DW_DIDEVICEOBJECTDATA*)(base + count * cbObjectData);
-                memset(ev, 0, cbObjectData);
-                ev->dwOfs = 0x1F; // DIK_S (droid arm)
-                ev->dwData = wantLmb ? 0x80u : 0x00u;
-                ev->dwTimeStamp = nowMs;
-                ev->dwSequence = ++g_diSynthSeq;
-                count++;
-                g_diSentLmb = wantLmb;
-            }
-            bool wantRmb = (g_mouseLookActive && g_mouseRmbDown != 0);
-            if (wantRmb != g_diSentRmb && count < maxOut) {
-                DW_DIDEVICEOBJECTDATA* ev = (DW_DIDEVICEOBJECTDATA*)(base + count * cbObjectData);
-                memset(ev, 0, cbObjectData);
-                ev->dwOfs = 0x23; // DIK_H (special head function)
-                ev->dwData = wantRmb ? 0x80u : 0x00u;
-                ev->dwTimeStamp = nowMs;
-                ev->dwSequence = ++g_diSynthSeq;
-                count++;
-                g_diSentRmb = wantRmb;
-            }
-            if (!g_mouseLookActive && g_diNeedReleaseMove && count + 2 <= maxOut) {
-                DW_DIDEVICEOBJECTDATA* ev1 = (DW_DIDEVICEOBJECTDATA*)(base + count * cbObjectData);
-                memset(ev1, 0, cbObjectData);
-                ev1->dwOfs = 0xC8; // DIK_UP up
-                ev1->dwData = 0x00u;
-                ev1->dwTimeStamp = nowMs;
-                ev1->dwSequence = ++g_diSynthSeq;
-                count++;
+            auto pushEv = [&](DWORD ofs, bool down) {
+                if (count < maxOut) {
+                    DW_DIDEVICEOBJECTDATA* ev = (DW_DIDEVICEOBJECTDATA*)(base + count * cbObjectData);
+                    memset(ev, 0, cbObjectData);
+                    ev->dwOfs = ofs;
+                    ev->dwData = down ? 0x80u : 0x00u;
+                    ev->dwTimeStamp = nowMs;
+                    ev->dwSequence = ++g_diSynthSeq;
+                    count++;
+                    return true;
+                }
+                return false;
+            };
 
-                DW_DIDEVICEOBJECTDATA* ev2 = (DW_DIDEVICEOBJECTDATA*)(base + count * cbObjectData);
-                memset(ev2, 0, cbObjectData);
-                ev2->dwOfs = 0xD0; // DIK_DOWN up
-                ev2->dwData = 0x00u;
-                ev2->dwTimeStamp = nowMs;
-                ev2->dwSequence = ++g_diSynthSeq;
-                count++;
+            // Left Click -> DIK_NUMPAD9 (0x49 = SELECT2 = Droid Arm; conflict-free with S backward!).
+            // Latch guarantees even <16ms rapid taps always emit key-down then key-up across ticks.
+            bool lmbLatched = (g_mouseLookActive && InterlockedExchange(&g_mouseLmbLatch, 0) != 0);
+            bool wantLmb = (g_mouseLookActive && g_mouseLmbDown != 0) || (!g_diSentLmb && lmbLatched);
+            if (wantLmb != g_diSentLmb) {
+                if (pushEv(0x49, wantLmb)) g_diSentLmb = wantLmb;
+            }
 
+            // Middle Click -> DIK_NUMPAD7 (0x47 = SELECT1 = Secondary Left Arm)
+            bool mmbLatched = (g_mouseLookActive && InterlockedExchange(&g_mouseMmbLatch, 0) != 0);
+            bool wantMmb = (g_mouseLookActive && g_mouseMmbDown != 0) || (!g_diSentMmb && mmbLatched);
+            if (wantMmb != g_diSentMmb) {
+                if (pushEv(0x47, wantMmb)) g_diSentMmb = wantMmb;
+            }
+
+            if (!g_mouseLookActive && g_diNeedReleaseMove && count + 4 <= maxOut) {
+                pushEv(0xC8, false); // DIK_UP up
+                pushEv(0xD0, false); // DIK_DOWN up
+                pushEv(0x4F, false); // DIK_NUMPAD1 up
+                pushEv(0x51, false); // DIK_NUMPAD3 up
                 g_diNeedReleaseMove = false;
             }
             *pdwInOut = count;
@@ -706,6 +732,105 @@ static int __cdecl Hook_dwCog_UnfreezePlayer() {
         return 0;
     }
     return g_trampolineUnfreezePlayer ? ((int(__cdecl*)())g_trampolineUnfreezePlayer)() : 0;
+}
+
+// =========================================================================
+// Bidirectional In-Game Sound / Music Options Persistence (.plr <-> INI)
+// Fixes the 1998 DroidWorks bug where dw_settingMusicVol (50) and
+// dw_settingSoundVol (60) reset at boot and were never saved on Options exit.
+// =========================================================================
+static bool  g_audioEngineBootApplied = false;
+static int   g_lastEngineMusVol = -1;
+static int   g_lastEngineSfxVol = -1;
+static bool  g_plrVolumeSavePending = false;
+static DWORD g_plrVolumeChangeMs = 0;
+
+static void ApplyVolumesToEngine(int musVol, int sfxVol) {
+    if (musVol < 0) musVol = 0; if (musVol > 100) musVol = 100;
+    if (sfxVol < 0) sfxVol = 0; if (sfxVol > 100) sfxVol = 100;
+    __try {
+        if (g_addr.dwSettingMusicVol) *(uint32_t*)g_addr.dwSettingMusicVol = (uint32_t)musVol;
+        if (g_addr.dwSettingSoundVol) *(uint32_t*)g_addr.dwSettingSoundVol = (uint32_t)sfxVol;
+        if (g_addr.fnUpdateMusicVol) {
+            ((void(__cdecl*)(float))g_addr.fnUpdateMusicVol)((float)musVol * 0.01f);
+        }
+        if (g_addr.dwSound_pManager && g_addr.fnSetMenuVol) {
+            void* pMgr = *(void**)g_addr.dwSound_pManager;
+            if (pMgr) {
+                typedef void (__fastcall *PFN_SetMenuVol)(void* self, void* edx, float vol);
+                ((PFN_SetMenuVol)g_addr.fnSetMenuVol)(pMgr, nullptr, (float)sfxVol * 0.01f);
+            }
+        }
+        g_lastEngineMusVol = musVol;
+        g_lastEngineSfxVol = sfxVol;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void Audio_FlushProfileSave() {
+    if (!g_plrVolumeSavePending) return;
+    g_plrVolumeSavePending = false;
+    if (!g_addr.fnSavePlr) return;
+    __try {
+        // dwPlayer_SavePlr safely returns immediately if dwPlayer_name.length == 0
+        ((void(__cdecl*)())g_addr.fnSavePlr)();
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+void Audio_SyncEngineVolumes() {
+    if (!g_addr.dwSettingMusicVol || !g_addr.dwSettingSoundVol) return;
+    __try {
+        void* pMgr = g_addr.dwSound_pManager ? *(void**)g_addr.dwSound_pManager : nullptr;
+        if (!g_audioEngineBootApplied) {
+            if (!pMgr) return; // Wait until dwSound_Startup has created the sound manager
+            g_audioEngineBootApplied = true;
+            ApplyVolumesToEngine(g_cfg.musicVolume, g_cfg.soundVolume);
+            DWHD_Log("AudioSync: Applied saved volumes to engine (Music=%d%%, Sound=%d%%)",
+                     g_cfg.musicVolume, g_cfg.soundVolume);
+            return;
+        }
+
+        int curMus = (int)*(uint32_t*)g_addr.dwSettingMusicVol;
+        int curSfx = (int)*(uint32_t*)g_addr.dwSettingSoundVol;
+        if (curMus < 0 || curMus > 100 || curSfx < 0 || curSfx > 100) return;
+
+        if (curMus != g_lastEngineMusVol || curSfx != g_lastEngineSfxVol) {
+            g_lastEngineMusVol = curMus;
+            g_lastEngineSfxVol = curSfx;
+            DWHD_SaveAudioConfig(curMus, curSfx);
+            g_plrVolumeSavePending = true;
+            g_plrVolumeChangeMs = GetTickCount();
+            DWHD_Log("AudioSync: Saved in-game volume slider change -> Music=%d%%, Sound=%d%%", curMus, curSfx);
+        } else if (g_plrVolumeSavePending && (GetTickCount() - g_plrVolumeChangeMs) >= 600) {
+            Audio_FlushProfileSave();
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+static void __cdecl Hook_dwPlayer_LoadPlr(const char* pName) {
+    if (g_trampolineLoadPlr) {
+        ((void(__cdecl*)(const char*))g_trampolineLoadPlr)(pName);
+    }
+    __try {
+        int plrMus = g_addr.dwSettingMusicVol ? (int)*(uint32_t*)g_addr.dwSettingMusicVol : 50;
+        int plrSfx = g_addr.dwSettingSoundVol ? (int)*(uint32_t*)g_addr.dwSettingSoundVol : 60;
+        if (g_cfg.volumeSavedInIni) {
+            // Keep the user's global/launcher/in-game volume instead of letting an old .plr reset to 50/60
+            ApplyVolumesToEngine(g_cfg.musicVolume, g_cfg.soundVolume);
+            if (plrMus != g_cfg.musicVolume || plrSfx != g_cfg.soundVolume) {
+                g_plrVolumeSavePending = true;
+                g_plrVolumeChangeMs = GetTickCount();
+            }
+        } else {
+            // First time running without saved INI volumes: adopt custom .plr volumes into INI
+            g_lastEngineMusVol = plrMus;
+            g_lastEngineSfxVol = plrSfx;
+            DWHD_SaveAudioConfig(plrMus, plrSfx);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+    }
 }
 
 // =========================================================================
@@ -1046,8 +1171,17 @@ void InstallEngineHooks() {
             }
         }
 
-        DWHD_Log("Sith gameplay hooks installed: mainTick=%d playerClose=%d timeTick=%d slope15Hz=%d coopV2(pup=%d trk=%d cog=%d frz=%d) (FixSlopes=%d)",
-                 (int)okTick, (int)okClose, (int)okTime, (int)okSlope, (int)okPuppet, (int)okTrack, (int)okCog, (int)okFreeze, (int)g_cfg.fixSlopes);
+        bool okLoadPlr = false;
+        const uint8_t* sigLoadPlr = (const uint8_t*)g_addr.fnLoadPlr;
+        if (sigLoadPlr && sigLoadPlr[0] == 0x6A && sigLoadPlr[1] == 0xFF && sigLoadPlr[2] == 0x68) {
+            g_trampolineLoadPlr = BuildTrampoline(g_addr.fnLoadPlr, 7);
+            if (g_trampolineLoadPlr) {
+                okLoadPlr = WriteJump5(g_addr.fnLoadPlr, (uintptr_t)&Hook_dwPlayer_LoadPlr);
+            }
+        }
+
+        DWHD_Log("Sith gameplay hooks installed: mainTick=%d playerClose=%d timeTick=%d slope15Hz=%d loadPlr=%d coopV2(pup=%d trk=%d cog=%d frz=%d) (FixSlopes=%d)",
+                 (int)okTick, (int)okClose, (int)okTime, (int)okSlope, (int)okLoadPlr, (int)okPuppet, (int)okTrack, (int)okCog, (int)okFreeze, (int)g_cfg.fixSlopes);
     } else {
         DWHD_Log("WARNING: Executable signature mismatch [%s] at 0x%08lX/0x%08lX! Skipping 3D hooks.",
                  g_addr.versionTag, (unsigned long)g_addr.rdCache_Flush, (unsigned long)g_addr.rdAdvanceFrame);

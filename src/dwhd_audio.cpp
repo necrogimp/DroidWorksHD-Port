@@ -17,6 +17,8 @@ static HANDLE g_wakeEvent = nullptr;
 static std::atomic<bool> g_threadExit{false};
 static std::atomic<bool> g_isPlaying{false};
 static std::atomic<DWORD> g_auxVol{0xFFFFFFFFu};
+static std::atomic<int> g_curTrackAtom{2};
+static uint32_t g_missingTrackLoggedMask = 0;
 
 static bool g_cmdPending = false;
 static bool g_cmdPlay = false;
@@ -38,8 +40,17 @@ static bool OpenTrackWav(int trackNum, WavInfo& out) {
     char path[MAX_PATH];
     snprintf(path, sizeof(path), "%s\\Music\\track%02d.wav", g_gameDir, trackNum);
     FILE* f = fopen(path, "rb");
+    if (!f && g_langDir[0]) {
+        char altPath[MAX_PATH];
+        snprintf(altPath, sizeof(altPath), "%s\\Music\\track%02d.wav", g_langDir, trackNum);
+        f = fopen(altPath, "rb");
+        if (f) strncpy_s(path, altPath, _TRUNCATE);
+    }
     if (!f) {
-        DWHD_Log("Audio: could not open %s", path);
+        if (trackNum >= 0 && trackNum < 32 && !(g_missingTrackLoggedMask & (1u << trackNum))) {
+            g_missingTrackLoggedMask |= (1u << trackNum);
+            DWHD_Log("Audio: could not open %s (tip: reinstall from .zip/.cue/.bin to extract CD music tracks)", path);
+        }
         return false;
     }
 
@@ -94,11 +105,11 @@ static void CloseTrackWav(WavInfo& w) {
 
 static void ApplyVolumeToPcm16(int16_t* samples, size_t count) {
     DWORD vol = g_auxVol.load();
-    float left = (float)(vol & 0xFFFF) / 65535.0f;
-    float right = (float)((vol >> 16) & 0xFFFF) / 65535.0f;
-    float master = std::max(0.0f, std::min(1.0f, (float)g_cfg.musicVolume / 100.0f));
-    float gl = left * master;
-    float gr = right * master;
+    // Note: DroidWorks's sithSoundMixer_UpdateMusicVolume drives auxSetVolume directly from
+    // dw_settingMusicVol (which is synced bidirectionally with g_cfg.musicVolume), so do not
+    // multiply by g_cfg.musicVolume a second time.
+    float gl = (float)(vol & 0xFFFF) / 65535.0f;
+    float gr = (float)((vol >> 16) & 0xFFFF) / 65535.0f;
     if (gl >= 0.999f && gr >= 0.999f) return;
     for (size_t i = 0; i + 1 < count; i += 2) {
         samples[i]     = (int16_t)(samples[i] * gl);
@@ -153,6 +164,7 @@ static DWORD WINAPI AudioThreadProc(LPVOID) {
             }
         }
         active = true;
+        g_curTrackAtom.store(track);
         g_isPlaying.store(true);
         return true;
     };
@@ -202,6 +214,7 @@ static DWORD WINAPI AudioThreadProc(LPVOID) {
                                 endTrack = curTrack;
                                 break;
                             }
+                            g_curTrackAtom.store(curTrack);
                             remain = curWav.dataSize;
                         } else {
                             continue;
@@ -290,6 +303,7 @@ MCIERROR WINAPI Hook_mciSendCommandA(MCIDEVICEID IDDevice, UINT uMsg, DWORD_PTR 
         return 0;
     }
     case MCI_CLOSE: {
+        if (!g_audioCSInit) AudioInit();
         DWHD_Log("MCI_CLOSE (dev=%u)", (unsigned)IDDevice);
         EnterCriticalSection(&g_audioCS);
         g_cmdPending = true;
@@ -327,6 +341,7 @@ MCIERROR WINAPI Hook_mciSendCommandA(MCIDEVICEID IDDevice, UINT uMsg, DWORD_PTR 
         g_cmdPlay = true;
         g_cmdFromTrack = fromTrack;
         g_cmdToTrack = toTrack;
+        g_curTrackAtom.store(fromTrack);
         LeaveCriticalSection(&g_audioCS);
         g_isPlaying.store(true);
         if (g_wakeEvent) SetEvent(g_wakeEvent);
@@ -334,6 +349,7 @@ MCIERROR WINAPI Hook_mciSendCommandA(MCIDEVICEID IDDevice, UINT uMsg, DWORD_PTR 
     }
     case MCI_STOP:
     case MCI_PAUSE: {
+        if (!g_audioCSInit) AudioInit();
         DWHD_Log("MCI_STOP/PAUSE (%u)", uMsg);
         EnterCriticalSection(&g_audioCS);
         g_cmdPending = true;
@@ -361,7 +377,7 @@ MCIERROR WINAPI Hook_mciSendCommandA(MCIDEVICEID IDDevice, UINT uMsg, DWORD_PTR 
                 p->dwReturn = TRUE;
                 return 0;
             case MCI_STATUS_CURRENT_TRACK:
-                p->dwReturn = 2;
+                p->dwReturn = (DWORD_PTR)g_curTrackAtom.load();
                 return 0;
             default:
                 p->dwReturn = 0;

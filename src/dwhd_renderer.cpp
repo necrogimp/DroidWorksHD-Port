@@ -437,6 +437,9 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         case WM_RBUTTONDBLCLK:
             if (Controls_IsMouseLookActive()) {
                 Controls_SetMouseRightButton(true);
+                // DroidWorks activates Head Special Options (Headlight / Night-Vision / Shield / Disguise)
+                // via dwGuiInGame::OnKey on Win32 WM_CHAR ('h'), NOT via DirectInput!
+                TriggerGameCharKey('h');
                 return 0;
             }
             lParam = RemapMouseLParam(hwnd, lParam);
@@ -451,9 +454,17 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             break;
 
         case WM_MBUTTONDOWN:
-        case WM_MBUTTONUP:
         case WM_MBUTTONDBLCLK:
             if (Controls_IsMouseLookActive()) {
+                Controls_SetMouseMiddleButton(true);
+                return 0;
+            }
+            lParam = RemapMouseLParam(hwnd, lParam);
+            break;
+
+        case WM_MBUTTONUP:
+            if (Controls_IsMouseLookActive()) {
+                Controls_SetMouseMiddleButton(false);
                 return 0;
             }
             lParam = RemapMouseLParam(hwnd, lParam);
@@ -510,6 +521,9 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         case WM_TIMER:
             if (wParam == 0xD00D) {
                 g_timerTicks++;
+                if ((g_timerTicks & 15) == 1) {
+                    Audio_SyncEngineVolumes();
+                }
                 PresentPrimaryIfDirty(false);
                 return 0;
             }
@@ -519,6 +533,8 @@ static LRESULT CALLBACK DWHD_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             // Tear down D3D11, audio & Co-op cleanly BEFORE ExitProcess acquires the DllMain
             // loader lock (releasing D3D11/DXGI inside DLL_PROCESS_DETACH deadlocks GPU drivers!).
             KillTimer(hwnd, 0xD00D);
+            Audio_SyncEngineVolumes();
+            Audio_FlushProfileSave();
             Watchdog_Stop();
             MP_Shutdown();
             ShutdownD3D11();
@@ -534,6 +550,12 @@ void SetGameCursorPos2D(int gx, int gy) {
     if (g_subclassedHwnd && g_origWndProc) {
         CallWindowProcA(g_origWndProc, g_subclassedHwnd, WM_MOUSEMOVE, 0,
                         MAKELPARAM((WORD)(short)gx, (WORD)(short)gy));
+    }
+}
+
+void TriggerGameCharKey(char ch) {
+    if (g_subclassedHwnd && g_origWndProc) {
+        CallWindowProcA(g_origWndProc, g_subclassedHwnd, WM_CHAR, (WPARAM)(unsigned char)ch, 1);
     }
 }
 

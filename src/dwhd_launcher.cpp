@@ -105,6 +105,16 @@ static void DetectGameExecutable() {
     g_detectedLang = -1;
 }
 
+static void TrimStr(char* s) {
+    if (!s || !s[0]) return;
+    char* p = s;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    size_t len = strlen(p);
+    while (len > 0 && (p[len - 1] == ' ' || p[len - 1] == '\t' || p[len - 1] == '\r' || p[len - 1] == '\n')) --len;
+    if (p != s && len > 0) memmove(s, p, len);
+    s[len] = '\0';
+}
+
 static void SaveSettingsToIni() {
     WritePrivateProfileStringA("Gameplay", "Language", "auto", g_ini);
 
@@ -115,10 +125,12 @@ static void SaveSettingsToIni() {
 
     char nameBuf[32] = {0};
     GetWindowTextA(g_hEditName, nameBuf, sizeof(nameBuf));
+    TrimStr(nameBuf);
     if (nameBuf[0]) WritePrivateProfileStringA("Multiplayer", "PlayerName", nameBuf, g_ini);
 
     char ipBuf[64] = {0};
     GetWindowTextA(g_hEditIP, ipBuf, sizeof(ipBuf));
+    TrimStr(ipBuf);
     if (ipBuf[0]) WritePrivateProfileStringA("Multiplayer", "HostIP", ipBuf, g_ini);
 
     const char* trMode = "udp";
@@ -128,6 +140,7 @@ static void SaveSettingsToIni() {
 
     char roomBuf[64] = {0};
     GetWindowTextA(g_hEditRoom, roomBuf, sizeof(roomBuf));
+    TrimStr(roomBuf);
     if (roomBuf[0]) WritePrivateProfileStringA("Multiplayer", "PurrNetRoom", roomBuf, g_ini);
 
     char volBuf[16] = {0};
@@ -142,6 +155,7 @@ static void SaveSettingsToIni() {
     if (sfxVol < 0) sfxVol = 0; if (sfxVol > 100) sfxVol = 100;
     _snprintf_s(volBuf, sizeof(volBuf), _TRUNCATE, "%d", sfxVol);
     WritePrivateProfileStringA("Audio", "SoundVolume", volBuf, g_ini);
+    WritePrivateProfileStringA("Audio", "VolumeSaved", "1", g_ini);
 
     bool winMode = (SendMessageA(g_hChkWin, BM_GETCHECK, 0, 0) == BST_CHECKED);
     WritePrivateProfileStringA("Display", "Windowed", winMode ? "1" : "0", g_ini);

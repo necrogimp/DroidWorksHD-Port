@@ -22,5 +22,6 @@ int  PurrNet_PopPacket(void* outBuf, int maxLen);
 
 // Short human-readable status (for HUD/toast)
 void PurrNet_GetStatus(char* outBuf, int outSize);
+bool PurrNet_PopStatusEvent(char* outBuf, int outSize);
 
 } // namespace DWHD

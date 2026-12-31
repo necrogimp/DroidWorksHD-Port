@@ -119,6 +119,13 @@ public:
 
     std::shared_ptr<SharedPcmData> GetSharedPcm() const { return m_pcm; }
     DWORD GetCapsFlags() const { return m_capsFlags; }
+    void CopySettingsFrom(const DWSoundBuffer* src) {
+        if (!src) return;
+        m_curFreq = src->m_curFreq;
+        m_volumeDb = src->m_volumeDb;
+        m_panDb = src->m_panDb;
+        RecomputeGains();
+    }
 
     // Called by mixer thread under g_mixCS
     void MixInto(float* outStereo, uint32_t numFrames) {
@@ -150,16 +157,27 @@ public:
             }
 
             if (!silent) {
-                float sL = 0.0f, sR = 0.0f;
+                // Linear interpolation eliminates harsh 22.05kHz -> 44.1kHz resampling aliasing
+                uint32_t idxNext = (idx + 1 < totalFrames) ? (idx + 1) : (m_looping ? 0u : idx);
+                float frac = (float)(m_playSamplePos - (double)idx);
+                float sL0 = 0.0f, sR0 = 0.0f, sL1 = 0.0f, sR1 = 0.0f;
                 if (is16) {
-                    const int16_t* p = (const int16_t*)(raw + idx * ba);
-                    sL = p[0] * (1.0f / 32768.0f);
-                    sR = isStereo ? (p[1] * (1.0f / 32768.0f)) : sL;
+                    const int16_t* p0 = (const int16_t*)(raw + idx * ba);
+                    const int16_t* p1 = (const int16_t*)(raw + idxNext * ba);
+                    sL0 = p0[0] * (1.0f / 32768.0f);
+                    sR0 = isStereo ? (p0[1] * (1.0f / 32768.0f)) : sL0;
+                    sL1 = p1[0] * (1.0f / 32768.0f);
+                    sR1 = isStereo ? (p1[1] * (1.0f / 32768.0f)) : sL1;
                 } else {
-                    const uint8_t* p = raw + idx * ba;
-                    sL = ((int)p[0] - 128) * (1.0f / 128.0f);
-                    sR = isStereo ? (((int)p[1] - 128) * (1.0f / 128.0f)) : sL;
+                    const uint8_t* p0 = raw + idx * ba;
+                    const uint8_t* p1 = raw + idxNext * ba;
+                    sL0 = ((int)p0[0] - 128) * (1.0f / 128.0f);
+                    sR0 = isStereo ? (((int)p0[1] - 128) * (1.0f / 128.0f)) : sL0;
+                    sL1 = ((int)p1[0] - 128) * (1.0f / 128.0f);
+                    sR1 = isStereo ? (((int)p1[1] - 128) * (1.0f / 128.0f)) : sL1;
                 }
+                float sL = sL0 + (sL1 - sL0) * frac;
+                float sR = sR0 + (sR1 - sR0) * frac;
                 outStereo[i * 2 + 0] += sL * gl;
                 outStereo[i * 2 + 1] += sR * gr;
             }
@@ -421,8 +439,10 @@ static DWORD WINAPI MixerThreadProc(LPVOID) {
                 }
                 LeaveCriticalSection(&g_mixCS);
 
-                float cfgGain = std::max(0.0f, std::min(1.0f, (float)g_cfg.soundVolume / 100.0f));
-                float master = g_masterGain.load() * cfgGain;
+                // Note: DroidWorks's dwSound::SetMenuVolume & stdSound_SetMenuVolume natively scale all
+                // buffer volumes from dw_settingSoundVol (synced bidirectionally with g_cfg.soundVolume),
+                // so do not multiply by g_cfg.soundVolume a second time.
+                float master = g_masterGain.load();
                 int16_t* dst = pcmBufs[i];
                 for (uint32_t s = 0; s < MIX_FRAMES * MIX_CHANNELS; ++s) {
                     float v = mixAccum[s] * master;
@@ -516,7 +536,9 @@ public:
     HRESULT STDMETHODCALLTYPE DuplicateSoundBuffer(LPDIRECTSOUNDBUFFER pOriginal, LPDIRECTSOUNDBUFFER* ppDuplicate) override {
         if (!pOriginal || !ppDuplicate) return DSERR_INVALIDPARAM;
         DWSoundBuffer* orig = (DWSoundBuffer*)pOriginal;
-        *ppDuplicate = new DWSoundBuffer(false, orig->GetCapsFlags(), nullptr, 0, orig->GetSharedPcm());
+        DWSoundBuffer* dup = new DWSoundBuffer(false, orig->GetCapsFlags(), nullptr, 0, orig->GetSharedPcm());
+        dup->CopySettingsFrom(orig);
+        *ppDuplicate = dup;
         return DS_OK;
     }
 

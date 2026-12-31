@@ -5,9 +5,9 @@ namespace DWHD {
 
 typedef void (*IsoProgressCb)(const char* statusText, int percent, void* userData);
 
-// Extracts Star Wars: DroidWorks directly from a .bin, .cue, or .iso CD image
+// Extracts Star Wars: DroidWorks directly from a .zip, .bin, .cue, or .iso archive/image
 // into destDir (DroidWorks.exe, dw*.gob, Movie\*, Player\, and Music\trackXX.wav if .cue present).
-// Works with Mode1/2352 .bin, Mode2/2352 .bin, and standard 2048-byte .iso (both EN & FR).
+// Works with Archive.org .zip downloads, Mode1/2352 .bin, Mode2/2352 .bin, and 2048-byte .iso (EN & FR).
 bool ExtractDroidWorksFromImage(const char* imagePath,
                                 const char* destDir,
                                 bool frenchUi,

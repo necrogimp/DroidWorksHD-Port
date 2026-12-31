@@ -10,6 +10,7 @@
 #include <string>
 #include "dwhd_purrnet.h"
 #include "dwhd_common.h"
+#include "dwhd_addrs.h"
 
 #pragma comment(lib, "winhttp.lib")
 
@@ -49,6 +50,7 @@ static char             g_purrMasterUrl[256] = "https://purrtransport.purrserver
 static char             g_purrRegion[64]     = "france";
 static char             g_purrRoom[64]       = "DroidWorks-Coop";
 static char             g_purrStatus[128]    = "";
+static bool             g_purrStatusDirty    = false;
 
 static std::deque<std::vector<uint8_t>> g_rxQueue;
 
@@ -67,6 +69,7 @@ static void SetStatus(const char* fmt, ...) {
     va_start(ap, fmt);
     _vsnprintf_s(g_purrStatus, sizeof(g_purrStatus), _TRUNCATE, fmt, ap);
     va_end(ap);
+    g_purrStatusDirty = true;
     LeaveCriticalSection(&g_purrCs);
     DWHD_Log("PurrNet: %s", g_purrStatus);
 }
@@ -398,6 +401,9 @@ static DWORD WINAPI PurrNetWorkerThread(LPVOID) {
                                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!g_hWsSession) { InterlockedExchange(&g_purrRunning, 0); return 0; }
+    // 5-second receive timeout ensures the loop wakes up periodically even when no peer has joined yet,
+    // so PURR_HOST_KEEPALIVE is sent on time and idle lobby rooms never get dropped by the relay!
+    WinHttpSetTimeouts(g_hWsSession, 8000, 8000, 8000, 5000);
 
     g_hWsConnect = WinHttpConnect(g_hWsSession, wHost, (INTERNET_PORT)relayPort, 0);
     if (!g_hWsConnect) { CloseWsHandles(); InterlockedExchange(&g_purrRunning, 0); return 0; }
@@ -448,6 +454,14 @@ static DWORD WINAPI PurrNetWorkerThread(LPVOID) {
         DWORD bytesRead = 0;
         WINHTTP_WEB_SOCKET_BUFFER_TYPE bufType = WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE;
         DWORD err = WinHttpWebSocketReceive(g_hWsSocket, chunk, sizeof(chunk), &bytesRead, &bufType);
+        if (err == ERROR_WINHTTP_TIMEOUT) {
+            if (isHost && g_purrAuth && (GetTickCount() - lastKeepaliveMs) > 9000) {
+                lastKeepaliveMs = GetTickCount();
+                uint8_t ka = PURR_HOST_KEEPALIVE;
+                WsSendBinary(&ka, 1);
+            }
+            continue;
+        }
         if (err != NO_ERROR) {
             break;
         }
@@ -635,6 +649,21 @@ void PurrNet_GetStatus(char* outBuf, int outSize) {
     EnterCriticalSection(&g_purrCs);
     strncpy_s(outBuf, (size_t)outSize, g_purrStatus, _TRUNCATE);
     LeaveCriticalSection(&g_purrCs);
+}
+
+bool PurrNet_PopStatusEvent(char* outBuf, int outSize) {
+    if (!outBuf || outSize <= 0) return false;
+    outBuf[0] = 0;
+    if (!g_purrCsInit) return false;
+    bool got = false;
+    EnterCriticalSection(&g_purrCs);
+    if (g_purrStatusDirty && g_purrStatus[0]) {
+        strncpy_s(outBuf, (size_t)outSize, g_purrStatus, _TRUNCATE);
+        g_purrStatusDirty = false;
+        got = true;
+    }
+    LeaveCriticalSection(&g_purrCs);
+    return got;
 }
 
 } // namespace DWHD

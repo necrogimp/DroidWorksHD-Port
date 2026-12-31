@@ -377,6 +377,9 @@ bool Steam_SendP2P(uint64_t remoteSteamId, const void* data, int len, bool relia
     if (!g_steamActive || !g_pNetworking || !fn_SendP2PPacket || !remoteSteamId || !data || len <= 0) {
         return false;
     }
+    if (fn_AcceptP2PSession) {
+        fn_AcceptP2PSession(g_pNetworking, remoteSteamId);
+    }
     // k_EP2PSendUnreliable = 0, k_EP2PSendReliable = 2
     int sendType = reliable ? 2 : 0;
     return fn_SendP2PPacket(g_pNetworking, remoteSteamId, data, (uint32_t)len, sendType, STEAM_P2P_CHANNEL);

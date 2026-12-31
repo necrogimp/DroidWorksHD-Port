@@ -1608,7 +1608,7 @@ static void HandleIncomingPacket(const uint8_t* buf, int n, int transportKind, u
             break;
         }
         case MP_PKT_DISCOVER_ACK: {
-            if (g_mode == MPMode::Client && n >= (int)sizeof(MPDiscoverPacket)) {
+            if (g_mode == MPMode::Client && !g_connected && n >= (int)sizeof(MPDiscoverPacket)) {
                 const MPDiscoverPacket* dp = (const MPDiscoverPacket*)buf;
                 bindPeer();
                 if (dp->playerName[0]) CopyFixedStr(g_peerName, dp->playerName);
@@ -1916,7 +1916,12 @@ void MP_OnLevelUnload() {
 
 void MP_OnGameTick() {
 #ifndef DWHD_MP_HEADLESS_TEST
-    if (g_mode == MPMode::Off) return;
+    if (g_mode == MPMode::Off) {
+        if (Steam_IsActive()) {
+            MP_PollNetworkOnly(); // Keep Steam invite/join callbacks alive even in Solo!
+        }
+        if (g_mode == MPMode::Off) return;
+    }
 
     uint8_t* world = *(uint8_t**)ADDR_SITH_CUR_WORLD;
     uint8_t* localPlayer = *(uint8_t**)ADDR_SITH_LOCAL_PLAYER;
@@ -2106,6 +2111,12 @@ static bool StartClient() {
         }
     }
 
+#ifndef DWHD_MP_HEADLESS_TEST
+    if (Steam_IsActive()) {
+        SetToast("Steam P2P : recherche de l'hote (connexion en 3-5s)...");
+        return true;
+    }
+#endif
     SetToast("Recherche automatique de l'hote sur le reseau local (LAN)...");
     return true;
 }
